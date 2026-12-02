@@ -14,13 +14,13 @@ interface PrimaryButtonProps extends Omit<HTMLMotionProps<'button'>, 'children'>
 
 const variantClasses: Record<NonNullable<PrimaryButtonProps['variant']>, string> = {
   primary:
-    'bg-gradient-to-r from-emerald-500 via-teal-500 to-blue-500 text-slate-950 font-semibold shadow-[0_0_24px_-4px_rgba(16,185,129,0.55)] hover:shadow-[0_0_32px_-2px_rgba(20,184,166,0.7)] border border-emerald-300/30',
+    'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 text-white dark:text-slate-950 font-semibold shadow-[0_6px_20px_-4px_rgba(16,185,129,0.5)] hover:shadow-[0_8px_28px_-2px_rgba(20,184,166,0.65)] border border-emerald-400/40',
   secondary:
-    'bg-white/5 hover:bg-white/10 text-slate-100 font-medium border border-white/15 backdrop-blur-md',
+    'bg-slate-100 hover:bg-slate-200/80 text-slate-800 border-slate-200 dark:bg-white/5 dark:hover:bg-white/10 dark:text-slate-100 font-medium border dark:border-white/15 backdrop-blur-md',
   ghost:
-    'bg-transparent hover:bg-white/5 text-slate-300 hover:text-white font-medium border border-transparent',
+    'bg-transparent hover:bg-slate-100 text-slate-600 hover:text-slate-900 dark:hover:bg-white/5 dark:text-slate-300 dark:hover:text-white font-medium border border-transparent',
   danger:
-    'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 font-medium border border-rose-400/30',
+    'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 font-medium border border-rose-400/30',
 };
 
 const sizeClasses: Record<NonNullable<PrimaryButtonProps['size']>, string> = {

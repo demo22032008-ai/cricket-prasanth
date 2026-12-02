@@ -26,7 +26,7 @@ export function RegisterPage() {
   }
 
   if (user) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to="/profile" replace />;
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -55,7 +55,7 @@ export function RegisterPage() {
         email: email.trim(),
         password,
       });
-      navigate('/dashboard', { replace: true });
+      navigate('/profile', { replace: true });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Registration failed. Please try again.';
@@ -70,7 +70,7 @@ export function RegisterPage() {
     setGoogleSubmitting(true);
     try {
       await loginWithGoogle();
-      navigate('/dashboard', { replace: true });
+      navigate('/profile', { replace: true });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Google sign-in failed. Please try again.';

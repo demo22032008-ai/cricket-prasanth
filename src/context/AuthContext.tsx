@@ -27,7 +27,6 @@ import { generatePlayerId } from '@/utils/player';
 import type {
   AuthContextValue,
   EditableProfileFields,
-  Permission,
   PublicPlayerProfile,
   UserProfile,
   UserRole,
@@ -58,30 +57,38 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [claimRole, setClaimRole] = useState<UserRole>('user');
-  const [permissions, setPermissions] = useState<Permission[]>([]);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [isTeamLeader, setIsTeamLeader] = useState<boolean>(false);
+  const [claimPermissions, setClaimPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
 
   const loadTokenClaims = useCallback(async (firebaseUser: FirebaseUser, forceRefresh = false) => {
     try {
       const tokenResult = await firebaseUser.getIdTokenResult(forceRefresh);
-      const rawRole = tokenResult.claims.role;
-      const rawPerms = tokenResult.claims.permissions;
+      const rawRole = String(tokenResult.claims.role ?? 'user');
+      const rawPerms = Array.isArray(tokenResult.claims.permissions)
+        ? (tokenResult.claims.permissions as string[])
+        : [];
 
-      const validRole: UserRole =
+      const adminCheck =
+        rawRole === 'admin' ||
         rawRole === 'pro_admin' ||
+        rawRole === 'verification_admin' ||
         rawRole === 'tournament_admin' ||
-        rawRole === 'verification_admin'
-          ? rawRole
-          : 'user';
+        rawPerms.length > 0;
 
-      setClaimRole(validRole);
-      setPermissions(Array.isArray(rawPerms) ? (rawPerms as Permission[]) : []);
-      setIsTeamLeader(tokenResult.claims.isTeamLeader === true);
+      const leaderCheck =
+        rawRole === 'team_leader' || tokenResult.claims.isTeamLeader === true;
+
+      setIsAdmin(adminCheck);
+      setIsTeamLeader(leaderCheck);
+      setClaimPermissions(rawPerms);
+      setClaimRole(adminCheck ? 'admin' : leaderCheck ? 'team_leader' : 'user');
     } catch {
-      setClaimRole('user');
-      setPermissions([]);
+      setIsAdmin(false);
       setIsTeamLeader(false);
+      setClaimPermissions([]);
+      setClaimRole('user');
     }
   }, []);
 
@@ -110,7 +117,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
           email: firebaseUser.email ?? '',
           photoURL: firebaseUser.photoURL ?? null,
           role: 'user',
-          permissions: [],
           verificationStatus: 'not_requested',
         };
       }
@@ -129,7 +135,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
         email: firebaseUser.email ?? '',
         photoURL: firebaseUser.photoURL ?? null,
         role: 'user',
-        permissions: [],
         verificationStatus: 'not_requested',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -164,8 +169,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       } else {
         setProfile(null);
         setClaimRole('user');
-        setPermissions([]);
+        setIsAdmin(false);
         setIsTeamLeader(false);
+        setClaimPermissions([]);
       }
       setLoading(false);
     });
@@ -216,7 +222,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
         email,
         photoURL: credential.user.photoURL ?? null,
         role: 'user',
-        permissions: [],
         verificationStatus: 'not_requested',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -237,8 +242,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     await signOut(auth);
     setProfile(null);
     setClaimRole('user');
-    setPermissions([]);
+    setIsAdmin(false);
     setIsTeamLeader(false);
+    setClaimPermissions([]);
   }, []);
 
   const updateUserProfile = useCallback(
@@ -268,6 +274,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
       if (typeof updates.hometown === 'string') {
         sanitizedUpdates.hometown = updates.hometown.trim();
+      }
+      if (typeof updates.nationality === 'string') {
+        sanitizedUpdates.nationality = updates.nationality.trim();
       }
       if (Array.isArray(updates.cricketRoles)) {
         sanitizedUpdates.cricketRoles = updates.cricketRoles;
@@ -303,13 +312,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     [profile, syncPublicPlayerProfile, user]
   );
 
-  // Never trust role from Firestore client-side alone — always verify against Firebase Custom Claims
-  const isProAdmin = claimRole === 'pro_admin' || permissions.includes('admins.manage');
-  const isAdmin = isProAdmin || permissions.length > 0;
-
   const hasPermission = useCallback(
-    (permission: Permission) => isProAdmin || permissions.includes(permission),
-    [isProAdmin, permissions]
+    (permission: string) => isAdmin || claimPermissions.includes(permission),
+    [isAdmin, claimPermissions]
   );
 
   const value = useMemo<AuthContextValue>(
@@ -319,9 +324,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       loading,
       isFirebaseConfigured,
       claimRole,
-      permissions,
       isAdmin,
-      isProAdmin,
       isTeamLeader,
       hasPermission,
       refreshClaims,
@@ -336,9 +339,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       profile,
       loading,
       claimRole,
-      permissions,
       isAdmin,
-      isProAdmin,
       isTeamLeader,
       hasPermission,
       refreshClaims,

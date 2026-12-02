@@ -30,7 +30,7 @@ export function GlassCard({
     <motion.div
       whileHover={hoverEffect ? { y: -3 } : undefined}
       transition={{ duration: 0.22, ease: 'easeOut' }}
-      className={`relative rounded-2xl border border-white/10 bg-slate-900/45 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.38)] transition-colors duration-300 ${
+      className={`relative rounded-2xl border border-slate-200/80 bg-white/85 backdrop-blur-xl shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:border-white/10 dark:bg-slate-900/55 dark:shadow-[0_8px_32px_rgba(0,0,0,0.38)] transition-colors duration-300 ${
         hoverEffect ? glowStyles[glow] : ''
       } ${className}`}
       {...motionProps}

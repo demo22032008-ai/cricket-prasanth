@@ -105,7 +105,7 @@ export function NotificationBell() {
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-label="Notifications"
-        className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 transition hover:border-emerald-400/40 hover:bg-white/10 hover:text-white cursor-pointer"
+        className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white/80 text-slate-600 transition hover:border-emerald-400/50 hover:text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:border-emerald-400/40 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
       >
         <Bell className="h-4 w-4" />
         {unreadCount > 0 && (
@@ -122,10 +122,10 @@ export function NotificationBell() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.96 }}
             transition={{ duration: 0.16 }}
-            className="absolute right-0 mt-2 w-80 origin-top-right rounded-2xl border border-white/15 bg-slate-950/90 p-3 backdrop-blur-2xl shadow-2xl z-50"
+            className="absolute right-0 mt-2 w-80 origin-top-right rounded-2xl border border-slate-200 bg-white/95 p-3 backdrop-blur-2xl shadow-2xl dark:border-white/15 dark:bg-slate-950/90 z-50"
           >
             <div className="mb-2 flex items-center justify-between px-2 py-1">
-              <span className="text-sm font-semibold text-white">Notifications</span>
+              <span className="text-sm font-semibold text-slate-900 dark:text-white">Notifications</span>
               {unreadCount > 0 && (
                 <button
                   type="button"

@@ -1,20 +1,6 @@
 import type { User as FirebaseUser } from 'firebase/auth';
 
-export type UserRole =
-  | 'user'
-  | 'verification_admin'
-  | 'tournament_admin'
-  | 'pro_admin';
-
-export type Permission =
-  | 'player.verify'
-  | 'tournament.create'
-  | 'tournament.manage'
-  | 'team.verify'
-  | 'match.manage'
-  | 'users.manage'
-  | 'admins.manage'
-  | 'system.monitor';
+export type UserRole = 'user' | 'team_leader' | 'admin';
 
 export type VerificationStatus =
   | 'not_requested'
@@ -39,15 +25,19 @@ export interface UserProfile {
   photoURL?: string | null;
   photoPublicId?: string | null;
   role: UserRole;
-  permissions?: Permission[];
+  isTeamLeader?: boolean;
   verificationStatus: VerificationStatus;
   eligibleForTeamRegistration?: boolean;
   dateOfBirth?: string;
   phoneNumber?: string;
   hometown?: string;
+  nationality?: string;
   cricketRoles?: CricketRole[];
   battingStyle?: string;
   bowlingStyle?: string;
+  matchesPlayed?: number;
+  totalRuns?: number;
+  totalWickets?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -72,24 +62,10 @@ export interface EditableProfileFields {
   dateOfBirth?: string;
   phoneNumber?: string;
   hometown?: string;
+  nationality?: string;
   cricketRoles?: CricketRole[];
   battingStyle?: string;
   bowlingStyle?: string;
-}
-
-export interface AdminRequest {
-  id: string;
-  uid: string;
-  playerId: string;
-  displayName: string;
-  email: string;
-  requestedRole: 'verification_admin' | 'tournament_admin';
-  reason: string;
-  status: 'pending' | 'approved' | 'rejected';
-  reviewNote?: string;
-  reviewedBy?: string;
-  createdAt?: unknown;
-  reviewedAt?: unknown;
 }
 
 export interface VerificationHistoryEntry {
@@ -191,114 +167,6 @@ export interface TeamInvitation {
   createdAt?: unknown;
 }
 
-export type MatchFormat = 'Knockout' | 'League' | 'Group Stage';
-
-export type TieBreakRule =
-  | 'super_over'
-  | 'higher_seed'
-  | 'boundary_count'
-  | 'manual_admin_decision';
-
-export type MatchStatus =
-  | 'Scheduled'
-  | 'Live'
-  | 'Completed'
-  | 'Postponed'
-  | 'Cancelled';
-
-export interface MatchTeamSummary {
-  teamId: string;
-  teamName: string;
-  teamTown: string;
-  teamLogoURL?: string | null;
-}
-
-export interface InningsScore {
-  runs: number;
-  wickets: number;
-  overs: string;
-}
-
-export interface CricketMatch {
-  matchId: string;
-  tournamentId: string;
-  tournamentName: string;
-  roundIndex: number;
-  roundName: string;
-  matchNumber: number;
-  totalRounds: number;
-  nextMatchId: string | null;
-  nextSlot: 'teamA' | 'teamB' | null;
-  teamA: MatchTeamSummary | null;
-  teamB: MatchTeamSummary | null;
-  isBye: boolean;
-  venue: string;
-  scheduledAt: string | null;
-  overs: number;
-  status: MatchStatus;
-  inningsA: InningsScore | null;
-  inningsB: InningsScore | null;
-  resultSummary: string;
-  isTied: boolean;
-  tieBreakMethodUsed: string | null;
-  winnerTeamId: string | null;
-  winnerTeamName: string | null;
-  resultConfirmed: boolean;
-}
-
-export type TournamentStatus =
-  | 'upcoming'
-  | 'registration_open'
-  | 'registration_closed'
-  | 'ongoing'
-  | 'completed';
-
-export interface Tournament {
-  tournamentId: string;
-  tournamentName: string;
-  logoUrl?: string | null;
-  description: string;
-  venue: string;
-  town: string;
-  matchFormat: MatchFormat;
-  overs: number;
-  maximumTeams: number;
-  minimumPlayers: number;
-  maximumPlayers: number;
-  registrationStart: string;
-  registrationDeadline: string;
-  tournamentStart: string;
-  tournamentEnd: string;
-  status: TournamentStatus;
-  registrationLocked: boolean;
-  registeredTeamsCount: number;
-  registeredPlayerUids?: string[];
-  bracketGenerated?: boolean;
-  tieBreakRule?: TieBreakRule;
-  championTeamId?: string | null;
-  championTeamName?: string | null;
-  championTeamLogoURL?: string | null;
-  createdBy: string;
-  createdAt?: unknown;
-}
-
-export interface TournamentRegistration {
-  id: string;
-  tournamentId: string;
-  tournamentName: string;
-  teamId: string;
-  teamName: string;
-  teamTown: string;
-  teamLogoURL?: string | null;
-  leaderUid: string;
-  leaderName: string;
-  rosterSnapshot: TeamRosterMember[];
-  rosterUids: string[];
-  status: 'pending' | 'approved' | 'rejected';
-  rejectionReason?: string;
-  createdAt?: unknown;
-}
-
 export interface AuditLogEntry {
   id: string;
   action: string;
@@ -314,11 +182,9 @@ export interface AuthContextValue {
   loading: boolean;
   isFirebaseConfigured: boolean;
   claimRole: UserRole;
-  permissions: Permission[];
   isAdmin: boolean;
-  isProAdmin: boolean;
   isTeamLeader: boolean;
-  hasPermission: (permission: Permission) => boolean;
+  hasPermission: (permission: string) => boolean;
   refreshClaims: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;

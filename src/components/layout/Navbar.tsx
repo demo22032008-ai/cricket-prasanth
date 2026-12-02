@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { LogOut, Menu, Shield, Trophy, X } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { NotificationBell } from '@/components/ui/NotificationBell';
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 
@@ -13,7 +14,7 @@ interface NavbarProps {
 }
 
 export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarProps) {
-  const { user, profile, logout } = useAuth();
+  const { user, profile, isAdmin, isTeamLeader, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -25,11 +26,13 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `text-sm font-medium transition-colors ${
-      isActive ? 'text-emerald-400' : 'text-slate-300 hover:text-white'
+      isActive
+        ? 'text-emerald-600 dark:text-emerald-400'
+        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
     }`;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-white/10 bg-[#050b14]/75 backdrop-blur-xl">
+    <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-white/10 dark:bg-[#050b14]/75">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-3">
           {showSidebarToggle && (
@@ -37,51 +40,72 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
               type="button"
               onClick={onToggleSidebar}
               aria-label="Toggle sidebar"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 hover:border-emerald-400/40 hover:text-white lg:hidden cursor-pointer"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white/80 text-slate-700 hover:border-emerald-400/50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:text-white lg:hidden cursor-pointer"
             >
               <Menu className="h-5 w-5" />
             </button>
           )}
 
           <Link to="/" className="flex items-center gap-2.5 group">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 via-teal-500 to-blue-500 text-slate-950 shadow-[0_0_20px_-4px_rgba(16,185,129,0.7)] transition-transform group-hover:scale-105">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 text-white shadow-[0_0_20px_-4px_rgba(16,185,129,0.55)] transition-transform group-hover:scale-105 dark:text-slate-950">
               <Trophy className="h-5 w-5" />
             </div>
             <div className="flex flex-col">
-              <span className="font-display text-base font-bold tracking-tight text-white">
-                Cric<span className="text-emerald-400">Pulse</span>
-              </span>
-              <span className="hidden text-[10px] font-medium uppercase tracking-widest text-slate-400 sm:block">
-                Tournament Hub
+              <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white">
+                Cricket <span className="text-emerald-600 dark:text-emerald-400">Community</span>
               </span>
             </div>
           </Link>
         </div>
 
         {/* Desktop navigation */}
-        <nav className="hidden items-center gap-7 md:flex">
+        <nav className="hidden items-center gap-6 lg:flex">
           <NavLink to="/" className={navLinkClass}>
             Home
           </NavLink>
-          <NavLink to="/fixtures" className={navLinkClass}>
-            Fixtures
+          <NavLink to="/players" className={navLinkClass}>
+            Players
           </NavLink>
-          <NavLink to="/dashboard" className={navLinkClass}>
-            Dashboard
+          <NavLink to="/teams" className={navLinkClass}>
+            Teams
           </NavLink>
-          <NavLink to="/profile" className={navLinkClass}>
-            Profile
+          <NavLink to="/about" className={navLinkClass}>
+            About
           </NavLink>
+          <NavLink to="/terms" className={navLinkClass}>
+            Terms and Conditions
+          </NavLink>
+          {user && (
+            <NavLink to="/profile" className={navLinkClass}>
+              Profile
+            </NavLink>
+          )}
+          {isAdmin && (
+            <NavLink to="/admin" className={navLinkClass}>
+              Admin Panel
+            </NavLink>
+          )}
+          {isTeamLeader && (
+            <NavLink to="/teams" className={navLinkClass}>
+              Team Leader Panel
+            </NavLink>
+          )}
         </nav>
 
         {/* Right side actions */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="hidden sm:block">
+            <ThemeToggle />
+          </div>
+
           {user ? (
             <>
-              <NotificationBell />
+              <div className="hidden sm:block">
+                <NotificationBell />
+              </div>
               <Link
                 to="/profile"
-                className="hidden items-center gap-2.5 rounded-xl border border-white/10 bg-white/5 py-1.5 pl-1.5 pr-3 transition hover:border-emerald-400/35 hover:bg-white/10 sm:flex"
+                className="hidden items-center gap-2.5 rounded-xl border border-slate-200 bg-white/80 py-1.5 pl-1.5 pr-3 transition hover:border-emerald-400/50 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10 sm:flex"
               >
                 <UserAvatar
                   name={profile?.displayName ?? user.displayName ?? user.email}
@@ -90,11 +114,11 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
                   online
                 />
                 <div className="flex flex-col text-left">
-                  <span className="text-xs font-semibold text-white leading-tight">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
                     {profile?.displayName ?? user.displayName ?? 'Player'}
                   </span>
-                  <span className="text-[10px] capitalize text-emerald-400 leading-tight">
-                    {profile?.role ?? 'player'}
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 leading-tight">
+                    {isAdmin ? 'Admin' : isTeamLeader ? 'Team Leader' : 'User'}
                   </span>
                 </div>
               </Link>
@@ -102,13 +126,13 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
                 type="button"
                 onClick={handleLogout}
                 title="Sign out"
-                className="hidden h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 transition hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-300 sm:flex cursor-pointer"
+                className="hidden h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white/80 text-slate-600 transition hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-500 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:text-rose-300 sm:flex cursor-pointer"
               >
                 <LogOut className="h-4 w-4" />
               </button>
             </>
           ) : (
-            <div className="hidden items-center gap-2.5 sm:flex">
+            <div className="hidden items-center gap-2 sm:flex">
               <Link to="/login">
                 <PrimaryButton variant="ghost" size="sm">
                   Sign In
@@ -122,13 +146,12 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
             </div>
           )}
 
-          {/* Mobile menu toggle */}
           {!showSidebarToggle && (
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-label="Toggle menu"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 md:hidden cursor-pointer"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white/80 text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 lg:hidden cursor-pointer"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
@@ -136,38 +159,53 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
         </div>
       </div>
 
-      {/* Mobile Dropdown Menu */}
       <AnimatePresence>
         {mobileMenuOpen && !showSidebarToggle && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
-            className="overflow-hidden border-t border-white/10 bg-slate-950/95 backdrop-blur-xl md:hidden"
+            className="overflow-hidden border-t border-slate-200 bg-white/95 backdrop-blur-xl dark:border-white/10 dark:bg-slate-950/95 lg:hidden"
           >
-            <div className="flex flex-col gap-2 px-4 py-4">
-              <NavLink
-                to="/"
-                onClick={() => setMobileMenuOpen(false)}
-                className="rounded-xl px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/5"
-              >
+            <div className="flex flex-col gap-1.5 px-4 py-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Theme
+                </span>
+                <ThemeToggle />
+              </div>
+              <NavLink to="/" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
                 Home
               </NavLink>
-              <NavLink
-                to="/dashboard"
-                onClick={() => setMobileMenuOpen(false)}
-                className="rounded-xl px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/5"
-              >
-                Dashboard
+              <NavLink to="/players" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+                Players
               </NavLink>
-              <NavLink
-                to="/profile"
-                onClick={() => setMobileMenuOpen(false)}
-                className="rounded-xl px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/5"
-              >
-                Profile
+              <NavLink to="/teams" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+                Teams
               </NavLink>
-              <div className="mt-2 flex flex-col gap-2 border-t border-white/10 pt-3">
+              <NavLink to="/about" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+                About
+              </NavLink>
+              <NavLink to="/terms" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+                Terms and Conditions
+              </NavLink>
+              {user && (
+                <NavLink to="/profile" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+                  Profile
+                </NavLink>
+              )}
+              {isAdmin && (
+                <NavLink to="/admin" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                  Admin Panel
+                </NavLink>
+              )}
+              {isTeamLeader && (
+                <NavLink to="/teams" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-semibold text-teal-600 dark:text-teal-400">
+                  Team Leader Panel
+                </NavLink>
+              )}
+
+              <div className="mt-2 flex flex-col gap-2 border-t border-slate-200 pt-3 dark:border-white/10">
                 {user ? (
                   <PrimaryButton variant="danger" size="sm" fullWidth onClick={handleLogout}>
                     Sign Out
@@ -194,4 +232,3 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
     </header>
   );
 }
-
