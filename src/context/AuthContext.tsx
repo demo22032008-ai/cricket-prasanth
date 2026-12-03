@@ -334,9 +334,24 @@ export function AuthProvider({ children }: AuthProviderProps) {
     [profile, syncPublicPlayerProfile, user]
   );
 
+  const effectiveProAdmin = isProAdmin || profile?.role === 'pro_admin';
+  const effectiveAdmin =
+    isAdmin || effectiveProAdmin || profile?.role === 'admin';
+  const effectiveAadhaarVerifier =
+    isAadhaarVerifier || effectiveAdmin || Boolean(profile?.canVerifyAadhaar);
+  const effectiveTeamLeader =
+    isTeamLeader || profile?.role === 'team_leader' || Boolean(profile?.isTeamLeader);
+  const effectiveRole: UserRole = effectiveProAdmin
+    ? 'pro_admin'
+    : effectiveAdmin
+      ? 'admin'
+      : effectiveTeamLeader
+        ? 'team_leader'
+        : claimRole;
+
   const hasPermission = useCallback(
-    (permission: string) => isProAdmin || isAdmin || claimPermissions.includes(permission),
-    [isProAdmin, isAdmin, claimPermissions]
+    (permission: string) => effectiveProAdmin || effectiveAdmin || claimPermissions.includes(permission),
+    [effectiveProAdmin, effectiveAdmin, claimPermissions]
   );
 
   const value = useMemo<AuthContextValue>(
@@ -345,11 +360,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       profile,
       loading,
       isFirebaseConfigured,
-      claimRole,
-      isProAdmin,
-      isAdmin,
-      isAadhaarVerifier,
-      isTeamLeader,
+      claimRole: effectiveRole,
+      isProAdmin: effectiveProAdmin,
+      isAdmin: effectiveAdmin,
+      isAadhaarVerifier: effectiveAadhaarVerifier,
+      isTeamLeader: effectiveTeamLeader,
       hasPermission,
       refreshClaims,
       login,
@@ -362,11 +377,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       user,
       profile,
       loading,
-      claimRole,
-      isProAdmin,
-      isAdmin,
-      isAadhaarVerifier,
-      isTeamLeader,
+      effectiveRole,
+      effectiveProAdmin,
+      effectiveAdmin,
+      effectiveAadhaarVerifier,
+      effectiveTeamLeader,
       hasPermission,
       refreshClaims,
       login,

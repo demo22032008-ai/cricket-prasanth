@@ -52,6 +52,11 @@ const ProAdminDashboardPage = lazy(() =>
     default: m.ProAdminDashboardPage,
   }))
 );
+const MobileProfileCardPage = lazy(() =>
+  import('@/pages/MobileProfileCardPage').then((m) => ({
+    default: m.MobileProfileCardPage,
+  }))
+);
 
 export function App() {
   return (
@@ -70,6 +75,7 @@ export function App() {
               <Route path="/tournaments/:tournamentId" element={<TournamentDetailPage />} />
               <Route path="/about" element={<AboutPage />} />
               <Route path="/terms" element={<TermsPage />} />
+              <Route path="/mobile-card" element={<MobileProfileCardPage />} />
               <Route
                 path="/profile"
                 element={

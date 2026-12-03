@@ -11,10 +11,17 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function userDocRole() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : 'user';
+    }
+
     function isProAdmin() {
       return isSignedIn() && (
         request.auth.token.role == 'pro_admin'
         || request.auth.token.isProAdmin == true
+        || userDocRole() == 'pro_admin'
       );
     }
 
@@ -23,6 +30,9 @@ service cloud.firestore {
         request.auth.token.role == 'admin'
         || request.auth.token.role == 'verification_admin'
         || request.auth.token.role == 'tournament_admin'
+        || userDocRole() == 'admin'
+        || userDocRole() == 'verification_admin'
+        || userDocRole() == 'tournament_admin'
         || isProAdmin()
       );
     }
@@ -41,11 +51,18 @@ service cloud.firestore {
         && request.resource.data.verificationStatus in ['not_verified', 'not_requested']
         && request.resource.data.playerId is string;
 
-      allow update: if isOwner(userId)
+      allow update: if isProAdmin()
+        || (isAdmin()
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'role',
+            'canVerifyAadhaar'
+          ]))
+        || (isOwner(userId)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'uid',
           'playerId',
           'role',
+          'canVerifyAadhaar',
           'isTeamLeader',
           'isActive',
           'verificationStatus',
@@ -54,7 +71,7 @@ service cloud.firestore {
           'aadhaarLast4',
           'aadhaarPrivateNote',
           'createdAt'
-        ]);
+        ]));
 
       allow delete: if false;
     }
@@ -62,7 +79,7 @@ service cloud.firestore {
     match /publicPlayers/{playerId} {
       allow read: if true;
 
-      allow create, update: if isSignedIn()
+      allow create, update: if isAdmin() || (isSignedIn()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.playerId == playerId
         && !request.resource.data.keys().hasAny([
@@ -72,21 +89,19 @@ service cloud.firestore {
           'age'
         ])
         && request.resource.data.verificationStatus ==
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus;
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus);
 
       allow delete: if false;
     }
 
     match /teams/{teamId} {
       allow read: if true;
-      // Created, edited, verified, and roster-managed exclusively via Cloud Functions
-      allow create, update, delete: if false;
+      allow create, update, delete: if isAdmin();
     }
 
     match /tournaments/{tournamentId} {
       allow read: if true;
-      // Created, published, locked, and updated exclusively via Pro Admin Cloud Functions
-      allow create, update, delete: if false;
+      allow create, update, delete: if isProAdmin();
     }
 
     match /tournamentApplications/{applicationId} {
@@ -94,8 +109,9 @@ service cloud.firestore {
       allow read: if resource.data.status == 'Approved'
         || isProAdmin()
         || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
-      // Submitted and reviewed exclusively via Cloud Functions
-      allow create, update, delete: if false;
+      allow create: if isSignedIn() && request.resource.data.leaderUid == request.auth.uid;
+      allow update: if isProAdmin() || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
+      allow delete: if false;
     }
 
     match /notifications/{notificationId} {

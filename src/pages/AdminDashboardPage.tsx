@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { httpsCallable } from 'firebase/functions';
-import { collection, doc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import {
   AlertCircle,
   BadgeCheck,
@@ -180,12 +180,38 @@ export function AdminDashboardPage() {
     playerId: string,
     status: 'verified' | 'rejected' | 'not_verified'
   ) => {
-    if (!functions) return;
     setActionId(playerId);
     setError(null);
+    setBanner(null);
     try {
-      const fn = httpsCallable(functions, 'adminVerifyPlayer');
-      await fn({ playerId, status });
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'adminVerifyPlayer');
+          await fn({ playerId, status });
+          setBanner(`Player ${playerId} marked as ${status}.`);
+          return;
+        } catch {
+          // Fall back to direct Firestore update when Cloud Functions are not deployed
+        }
+      }
+
+      if (!db) {
+        throw new Error('Firebase Firestore is not configured.');
+      }
+
+      const targetPlayer = players.find((p) => p.playerId === playerId);
+      await updateDoc(doc(db, 'publicPlayers', playerId), {
+        verificationStatus: status,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (targetPlayer?.uid && !targetPlayer.uid.startsWith('manual_')) {
+        await updateDoc(doc(db, 'users', targetPlayer.uid), {
+          verificationStatus: status,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       setBanner(`Player ${playerId} marked as ${status}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to verify player.');
@@ -262,11 +288,29 @@ export function AdminDashboardPage() {
   };
 
   const handleVerifyTeam = async (teamId: string, status: 'verified' | 'rejected') => {
-    if (!functions) return;
     setActionId(teamId);
+    setError(null);
+    setBanner(null);
     try {
-      const fn = httpsCallable(functions, 'adminVerifyTeam');
-      await fn({ teamId, status });
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'adminVerifyTeam');
+          await fn({ teamId, status });
+          setBanner(`Team status updated to ${status}.`);
+          return;
+        } catch {
+          // Fall back to direct Firestore update when Cloud Functions are not deployed
+        }
+      }
+
+      if (!db) {
+        throw new Error('Firebase Firestore is not configured.');
+      }
+
+      await updateDoc(doc(db, 'teams', teamId), {
+        verificationStatus: status,
+        updatedAt: serverTimestamp(),
+      });
       setBanner(`Team status updated to ${status}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to verify team.');

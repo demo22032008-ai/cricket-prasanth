@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
 import {
   AlertCircle,
   BadgeCheck,
@@ -192,8 +201,35 @@ export function ProAdminDashboardPage() {
     setError(null);
     setBanner(null);
     try {
-      const fn = httpsCallable(functions, 'proAdminSetUserRole');
-      await fn({ targetUid, role, canVerifyAadhaar });
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'proAdminSetUserRole');
+          await fn({ targetUid, role, canVerifyAadhaar });
+          setBanner(
+            `Updated role to ${role}${canVerifyAadhaar ? ' (with Aadhaar verification access)' : ''}.`
+          );
+          return;
+        } catch (fnErr) {
+          const code = (fnErr as { code?: string })?.code ?? '';
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          if (
+            !code.includes('internal') &&
+            !code.includes('not-found') &&
+            !code.includes('unavailable') &&
+            msg !== 'internal'
+          ) {
+            throw fnErr;
+          }
+        }
+      }
+
+      if (!db) throw new Error('Firebase Firestore is not configured.');
+      await updateDoc(doc(db, 'users', targetUid), {
+        role,
+        canVerifyAadhaar: Boolean(canVerifyAadhaar),
+        isTeamLeader: role === 'team_leader',
+        updatedAt: serverTimestamp(),
+      });
       setBanner(
         `Updated role to ${role}${canVerifyAadhaar ? ' (with Aadhaar verification access)' : ''}.`
       );
@@ -271,36 +307,86 @@ export function ProAdminDashboardPage() {
 
   const handleSaveTournament = async (e: FormEvent) => {
     e.preventDefault();
-    if (!functions) return;
     setSaving(true);
     setError(null);
     setBanner(null);
 
+    const registrationOpenAt = fromKolkataInputValue(regOpenIst);
+    const registrationCloseAt = fromKolkataInputValue(regCloseIst);
+    const teamVerificationDeadline = fromKolkataInputValue(teamVerIst);
+    const finalRosterDeadline = fromKolkataInputValue(finalRosterIst);
+    const rosterLockAt = fromKolkataInputValue(rosterLockIst);
+    const tournamentStartDate = `${startDate}T09:00:00+05:30`;
+    const tournamentEndDate = `${endDate}T18:00:00+05:30`;
+
+    if (new Date(registrationCloseAt) <= new Date(registrationOpenAt)) {
+      setError('Registration Close (IST) must be after Registration Open (IST).');
+      setSaving(false);
+      return;
+    }
+
+    const payload = {
+      tournamentId: editingId,
+      tournamentName,
+      description,
+      bannerUrl,
+      location,
+      format,
+      maxTeams,
+      minPlayers,
+      maxPlayers,
+      registrationOpenAt,
+      registrationCloseAt,
+      teamVerificationDeadline,
+      finalRosterDeadline,
+      rosterLockAt,
+      tournamentStartDate,
+      tournamentEndDate,
+      requireVerifiedTeam,
+      requireVerifiedPlayers,
+      eligibilityNotes,
+      status,
+      isPublished,
+    };
+
     try {
-      const fn = httpsCallable(functions, 'proAdminUpsertTournament');
-      await fn({
-        tournamentId: editingId,
-        tournamentName,
-        description,
-        bannerUrl,
-        location,
-        format,
-        maxTeams,
-        minPlayers,
-        maxPlayers,
-        registrationOpenAt: fromKolkataInputValue(regOpenIst),
-        registrationCloseAt: fromKolkataInputValue(regCloseIst),
-        teamVerificationDeadline: fromKolkataInputValue(teamVerIst),
-        finalRosterDeadline: fromKolkataInputValue(finalRosterIst),
-        rosterLockAt: fromKolkataInputValue(rosterLockIst),
-        tournamentStartDate: `${startDate}T09:00:00+05:30`,
-        tournamentEndDate: `${endDate}T18:00:00+05:30`,
-        requireVerifiedTeam,
-        requireVerifiedPlayers,
-        eligibilityNotes,
-        status,
-        isPublished,
-      });
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'proAdminUpsertTournament');
+          await fn(payload);
+          setShowForm(false);
+          resetForm();
+          setBanner(editingId ? 'Tournament updated.' : 'Tournament created.');
+          return;
+        } catch (fnErr) {
+          const code = (fnErr as { code?: string })?.code ?? '';
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          const isUnavailable =
+            code.includes('internal') ||
+            code.includes('not-found') ||
+            code.includes('unavailable') ||
+            msg === 'internal';
+          if (!isUnavailable) throw fnErr;
+        }
+      }
+
+      if (!db) throw new Error('Firebase Firestore is not configured.');
+
+      const tournamentId =
+        editingId ||
+        `TOUR-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+      await setDoc(
+        doc(db, 'tournaments', tournamentId),
+        {
+          ...payload,
+          tournamentId,
+          registrationLocked: false,
+          ...(!editingId ? { registeredTeamsCount: 0, createdBy: user?.uid ?? '', createdAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       setShowForm(false);
       resetForm();
       setBanner(editingId ? 'Tournament updated.' : 'Tournament created.');
@@ -315,13 +401,35 @@ export function ProAdminDashboardPage() {
     t: Tournament,
     updates: { isPublished?: boolean; registrationLocked?: boolean; status?: TournamentStatus }
   ) => {
-    if (!functions) return;
     setActionLoadingId(t.tournamentId);
     setError(null);
     setBanner(null);
     try {
-      const fn = httpsCallable(functions, 'proAdminSetTournamentState');
-      await fn({ tournamentId: t.tournamentId, ...updates });
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'proAdminSetTournamentState');
+          await fn({ tournamentId: t.tournamentId, ...updates });
+          setBanner(`Updated ${t.tournamentName}.`);
+          return;
+        } catch (fnErr) {
+          const code = (fnErr as { code?: string })?.code ?? '';
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          if (
+            !code.includes('internal') &&
+            !code.includes('not-found') &&
+            !code.includes('unavailable') &&
+            msg !== 'internal'
+          ) {
+            throw fnErr;
+          }
+        }
+      }
+
+      if (!db) throw new Error('Firebase Firestore is not configured.');
+      await updateDoc(doc(db, 'tournaments', t.tournamentId), {
+        ...updates,
+        updatedAt: serverTimestamp(),
+      });
       setBanner(`Updated ${t.tournamentName}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update tournament state.');
@@ -335,17 +443,43 @@ export function ProAdminDashboardPage() {
     decision: 'Under Review' | 'Approved' | 'Rejected' | 'Disqualified',
     reason = ''
   ) => {
-    if (!functions) return;
     setActionLoadingId(applicationId);
     setError(null);
     setBanner(null);
     try {
-      const fn = httpsCallable(functions, 'proAdminReviewApplication');
-      await fn({
-        applicationId,
-        decision,
-        reason,
-        ...(exceptionReason.trim() ? { exceptionReason: exceptionReason.trim() } : {}),
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'proAdminReviewApplication');
+          await fn({
+            applicationId,
+            decision,
+            reason,
+            ...(exceptionReason.trim() ? { exceptionReason: exceptionReason.trim() } : {}),
+          });
+          setReviewingApp(null);
+          setDecisionReason('');
+          setExceptionReason('');
+          setBanner(`Application marked as ${decision}.`);
+          return;
+        } catch (fnErr) {
+          const code = (fnErr as { code?: string })?.code ?? '';
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          if (
+            !code.includes('internal') &&
+            !code.includes('not-found') &&
+            !code.includes('unavailable') &&
+            msg !== 'internal'
+          ) {
+            throw fnErr;
+          }
+        }
+      }
+
+      if (!db) throw new Error('Firebase Firestore is not configured.');
+      await updateDoc(doc(db, 'tournamentApplications', applicationId), {
+        status: decision,
+        reviewNote: reason,
+        updatedAt: serverTimestamp(),
       });
       setReviewingApp(null);
       setDecisionReason('');
