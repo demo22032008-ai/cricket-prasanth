@@ -11,8 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { db } from '@/config/firebase';
-import { Navbar } from '@/components/layout/Navbar';
-import { Footer } from '@/components/layout/Footer';
+import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
@@ -99,12 +98,8 @@ export function PublicPlayerPage() {
         : null;
 
   return (
-    <div className="flex min-h-screen flex-col bg-pitch-grid">
-      <Navbar />
-
-      <main className="flex-1 px-4 py-10 sm:px-6">
-        <div className="mx-auto max-w-4xl space-y-5">
-          <Link
+    <DashboardLayout contentClassName="mx-auto max-w-4xl space-y-5">
+      <Link
             to="/players"
             className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-emerald-500 dark:text-slate-400 dark:hover:text-emerald-400"
           >
@@ -301,10 +296,6 @@ export function PublicPlayerPage() {
               </div>
             </div>
           )}
-        </div>
-      </main>
-
-      <Footer />
-    </div>
+    </DashboardLayout>
   );
 }

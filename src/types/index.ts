@@ -97,6 +97,25 @@ export interface EditableProfileFields {
   bowlingStyle?: string;
 }
 
+export type TeamLifecycleStatus =
+  | 'Draft'
+  | 'Payment Pending'
+  | 'Active'
+  | 'Verification Pending'
+  | 'Verified'
+  | 'Rejected'
+  | 'Suspended';
+
+export type PaymentStatus =
+  | 'not_paid'
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'rejected'
+  | 'resubmission_required';
+
+export type InvitationStatus = 'Pending' | 'Accepted' | 'Declined' | 'Cancelled' | 'Expired';
+
 export interface TeamLeaderRequest {
   uid: string;
   playerId: string;
@@ -104,10 +123,89 @@ export interface TeamLeaderRequest {
   email: string;
   proposedTeamName: string;
   town: string;
+  gameCategory?: string;
+  reason: string;
+  rulesAccepted?: boolean;
+  status: 'pending' | 'approved' | 'rejected' | 'resubmission_required';
+  reviewerNote?: string;
+  submittedAt: string;
+  reviewedAt?: string;
+}
+
+export interface TeamPaymentRecord {
+  paymentId: string;
+  teamId: string;
+  teamName: string;
+  leaderUid: string;
+  leaderName: string;
+  amount: number;
+  currency: string;
+  transactionId: string;
+  payerName?: string;
+  screenshotStoragePath?: string | null;
+  screenshotDataUrl?: string | null;
+  status: PaymentStatus;
+  rejectionReason?: string;
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
+export interface TournamentPaymentRecord {
+  paymentId: string;
+  tournamentId: string;
+  tournamentName: string;
+  teamId: string;
+  teamName: string;
+  leaderUid: string;
+  leaderName: string;
+  amount: number;
+  currency: string;
+  transactionId: string;
+  payerName?: string;
+  screenshotStoragePath?: string | null;
+  screenshotDataUrl?: string | null;
+  status: PaymentStatus;
+  rejectionReason?: string;
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
+export interface TeamInvitation {
+  invitationId: string;
+  teamId: string;
+  teamName: string;
+  teamLogoURL?: string | null;
+  gameCategory?: string;
+  leaderUid: string;
+  leaderName: string;
+  playerUid: string;
+  playerId: string;
+  playerName: string;
+  playerUsername?: string;
+  status: InvitationStatus;
+  expiresAt: string;
+  createdAt?: unknown;
+  respondedAt?: string;
+}
+
+export interface TeamMembershipChangeRequest {
+  requestId: string;
+  type: 'removal' | 'transfer';
+  teamId: string;
+  teamName: string;
+  targetTeamId?: string | null;
+  targetTeamName?: string | null;
+  playerUid: string;
+  playerId: string;
+  playerName: string;
+  requestedByUid: string;
+  requestedByRole: 'player' | 'team_leader';
   reason: string;
   status: 'pending' | 'approved' | 'rejected';
   reviewerNote?: string;
-  submittedAt: string;
+  createdAt?: unknown;
   reviewedAt?: string;
 }
 
@@ -127,6 +225,7 @@ export interface CricketTeam {
   id: string;
   name: string;
   town: string;
+  gameCategory?: string;
   description?: string;
   logoURL?: string | null;
   leaderUid: string;
@@ -134,8 +233,17 @@ export interface CricketTeam {
   leaderName: string;
   roster: TeamRosterMember[];
   rosterUids: string[];
+  teamStatus?: TeamLifecycleStatus;
+  paymentStatus?: PaymentStatus;
+  paymentAmount?: number;
+  paymentCurrency?: string;
+  paymentId?: string;
+  paymentReference?: string;
+  paidAt?: string;
   verificationStatus: VerificationStatus;
   verificationNote?: string;
+  matchesPlayed?: number;
+  wins?: number;
   aadhaarStatus?: AadhaarVerificationStatus;
   aadhaarLast4?: string;
   aadhaarPrivateNote?: string;
@@ -161,7 +269,12 @@ export interface Tournament {
   description: string;
   bannerUrl?: string | null;
   location: string;
+  gameCategory?: string;
   format: TournamentFormat;
+  registrationFeeInr?: number;
+  paymentQrUrl?: string | null;
+  paymentInstructions?: string;
+  paymentDeadlineAt?: string;
   maxTeams: number;
   minPlayers: number;
   maxPlayers: number;
@@ -208,6 +321,8 @@ export interface TournamentApplication {
   roster: TeamRosterMember[];
   rosterUids: string[];
   eligibilityPassed: boolean;
+  paymentStatus?: PaymentStatus;
+  paymentId?: string;
   status: ApplicationStatus;
   rejectionReason?: string;
   submittedAt?: unknown;
@@ -218,6 +333,9 @@ export interface SiteConfig {
   welcomeMessage: string;
   aboutText: string;
   termsText: string;
+  teamCreationFeeInr?: number;
+  teamCreationQrUrl?: string | null;
+  teamCreationPaymentInstructions?: string;
 }
 
 export interface AuthContextValue {

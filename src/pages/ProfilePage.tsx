@@ -41,6 +41,7 @@ import { VerificationStatusBadge } from '@/components/ui/VerificationStatusBadge
 import { PlayerVerificationCard } from '@/components/profile/PlayerVerificationCard';
 import { AadhaarVerificationCard } from '@/components/profile/AadhaarVerificationCard';
 import { TeamLeaderRequestCard } from '@/components/profile/TeamLeaderRequestCard';
+import { TeamInvitationsPanel } from '@/components/teams/TeamInvitationsPanel';
 import { DigitalPlayerCard } from '@/components/profile/DigitalPlayerCard';
 import { useAuth } from '@/hooks/useAuth';
 import { calculateAge } from '@/utils/player';
@@ -108,6 +109,7 @@ export function ProfilePage() {
 
   // Team state
   const [userTeam, setUserTeam] = useState<CricketTeam | null>(null);
+  const [allTeams, setAllTeams] = useState<CricketTeam[]>([]);
 
   // Status feedback
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -151,7 +153,14 @@ export function ProfilePage() {
       () => setUserTeam(null)
     );
 
-    return () => unsubscribe();
+    const unsubAllTeams = onSnapshot(collection(db, 'teams'), (snap) => {
+      setAllTeams(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) })));
+    });
+
+    return () => {
+      unsubscribe();
+      unsubAllTeams();
+    };
   }, [user]);
 
   const computedAge = useMemo(() => calculateAge(dateOfBirth), [dateOfBirth]);
@@ -721,9 +730,9 @@ export function ProfilePage() {
                         <ShieldAlert className="h-6 w-6 text-amber-500" />
                       )}
                     </div>
-                    <div>
+                    <div className="flex-1">
                       <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Verification Status
+                        Unified Verification Status
                       </p>
                       <h3 className="mt-0.5 font-display text-base font-bold text-slate-900 dark:text-white">
                         {isVerified
@@ -732,13 +741,18 @@ export function ProfilePage() {
                             ? 'Verification is pending review'
                             : verificationStatus === 'rejected'
                               ? 'Verification was rejected'
-                              : 'Your profile is not verified'}
+                              : verificationStatus === 'resubmission_required'
+                                ? 'More information required'
+                                : 'Your profile is not verified'}
                       </h3>
-                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                        {isVerified
-                          ? 'You are a verified player in the community.'
-                          : 'Only an Admin can approve or change your verification status.'}
-                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                        <span className="rounded-lg border border-slate-200 bg-white/70 px-2.5 py-1 font-medium text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-200">
+                          User Profile: <strong className="capitalize">{verificationStatus.replace(/_/g, ' ')}</strong>
+                        </span>
+                        <span className="rounded-lg border border-slate-200 bg-white/70 px-2.5 py-1 font-medium text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-200">
+                          Aadhaar ID: <strong className="capitalize">{(profile?.aadhaarStatus ?? 'not_submitted').replace(/_/g, ' ')}</strong>
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </GlassCard>
@@ -838,6 +852,8 @@ export function ProfilePage() {
                     </p>
                   )}
                 </GlassCard>
+
+                <TeamInvitationsPanel currentTeam={userTeam} availableTeams={allTeams} />
               </div>
             )}
 

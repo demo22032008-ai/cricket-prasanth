@@ -94,8 +94,13 @@ export function AadhaarReviewPanel() {
         };
       });
       setItems(list);
-    } catch {
-      setError('Unable to load private Aadhaar verification queue.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setError(
+        msg.toLowerCase().includes('permission')
+          ? 'Missing Firestore permissions for Aadhaar queue. Run "firebase deploy --only firestore:rules" and refresh.'
+          : msg || 'Unable to load private Aadhaar verification queue.'
+      );
     } finally {
       setLoading(false);
     }
@@ -211,8 +216,25 @@ export function AadhaarReviewPanel() {
       await updateDoc(doc(db, 'users', detail.uid), {
         aadhaarStatus: decision,
         aadhaarPrivateNote: trimmedReason,
+        ...(decision === 'verified'
+          ? { verificationStatus: 'verified', verificationNote: '' }
+          : decision === 'rejected' || decision === 'resubmission_required'
+            ? { verificationStatus: decision, verificationNote: trimmedReason }
+            : {}),
         updatedAt: serverTimestamp(),
       });
+
+      if (
+        detail.playerId &&
+        (decision === 'verified' ||
+          decision === 'rejected' ||
+          decision === 'resubmission_required')
+      ) {
+        await updateDoc(doc(db, 'publicPlayers', detail.playerId), {
+          verificationStatus: decision,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
 
       setDetail(null);
       setBanner(`Aadhaar status updated to ${decision.replace('_', ' ')}.`);

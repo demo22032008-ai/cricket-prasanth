@@ -1,7 +1,7 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { httpsCallable } from 'firebase/functions';
-import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { deleteObject, ref, uploadBytes } from 'firebase/storage';
+import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { ref, uploadBytes } from 'firebase/storage';
 import {
   AlertCircle,
   BadgeCheck,
@@ -10,7 +10,6 @@ import {
   Eye,
   Lock,
   ShieldAlert,
-  Trash2,
   Upload,
   XCircle,
 } from 'lucide-react';
@@ -102,7 +101,10 @@ const statusConfig: Record<
 
 export function AadhaarVerificationCard() {
   const { user, profile } = useAuth();
-  const status: AadhaarVerificationStatus = profile?.aadhaarStatus ?? 'not_submitted';
+  const [localSubmitted, setLocalSubmitted] = useState(false);
+  const rawStatus: AadhaarVerificationStatus = profile?.aadhaarStatus ?? 'not_submitted';
+  const status: AadhaarVerificationStatus =
+    localSubmitted && rawStatus === 'not_submitted' ? 'pending' : rawStatus;
   const badge = statusConfig[status] ?? statusConfig.not_submitted;
   const BadgeIcon = badge.icon;
 
@@ -115,7 +117,6 @@ export function AadhaarVerificationCard() {
   const [consentAccepted, setConsentAccepted] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -265,9 +266,18 @@ export function AadhaarVerificationCard() {
       await updateDoc(doc(db, 'users', user.uid), {
         aadhaarStatus: 'pending',
         aadhaarLast4: last4,
+        ...(profile?.verificationStatus !== 'verified' ? { verificationStatus: 'pending' } : {}),
         updatedAt: serverTimestamp(),
       });
 
+      if (profile?.playerId && profile?.verificationStatus !== 'verified') {
+        await updateDoc(doc(db, 'publicPlayers', profile.playerId), {
+          verificationStatus: 'pending',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
+      setLocalSubmitted(true);
       setAadhaarDigits('');
       setFrontFile(null);
       setBackFile(null);
@@ -282,48 +292,6 @@ export function AadhaarVerificationCard() {
       );
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleDeleteDocs = async () => {
-    if (!user || !db) return;
-    setDeleting(true);
-    setError(null);
-    setSuccess(null);
-    try {
-      if (functions) {
-        try {
-          const fn = httpsCallable(functions, 'deleteMyAadhaarDocuments');
-          await fn();
-          setSuccess('Your uploaded Aadhaar documents have been permanently deleted.');
-          return;
-        } catch {
-          // Fall back to direct Firestore/Storage delete when Cloud Functions are not deployed
-        }
-      }
-
-      if (storage) {
-        await Promise.allSettled([
-          deleteObject(ref(storage, `privateAadhaar/${user.uid}/front.jpg`)),
-          deleteObject(ref(storage, `privateAadhaar/${user.uid}/front.png`)),
-          deleteObject(ref(storage, `privateAadhaar/${user.uid}/front.webp`)),
-          deleteObject(ref(storage, `privateAadhaar/${user.uid}/back.jpg`)),
-          deleteObject(ref(storage, `privateAadhaar/${user.uid}/back.png`)),
-          deleteObject(ref(storage, `privateAadhaar/${user.uid}/back.webp`)),
-        ]);
-      }
-      await deleteDoc(doc(db, 'privateAadhaarVerifications', user.uid));
-      await updateDoc(doc(db, 'users', user.uid), {
-        aadhaarStatus: 'not_submitted',
-        aadhaarLast4: '',
-        aadhaarPrivateNote: '',
-        updatedAt: serverTimestamp(),
-      });
-      setSuccess('Your uploaded Aadhaar documents have been permanently deleted.');
-    } catch {
-      setError('Unable to delete Aadhaar documents.');
-    } finally {
-      setDeleting(false);
     }
   };
 
@@ -349,6 +317,30 @@ export function AadhaarVerificationCard() {
           <span>{badge.label}</span>
         </span>
       </div>
+
+      {/* Unified User + Aadhaar Status Overview */}
+      <div className="grid gap-3 text-xs sm:grid-cols-2">
+        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/[0.02]">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">User Verification Status</p>
+          <p className="mt-1 font-semibold capitalize text-slate-900 dark:text-white">
+            {(profile?.verificationStatus ?? 'not_verified').replace(/_/g, ' ')}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/[0.02]">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Aadhaar Verification Status
+          </p>
+          <p className="mt-1 font-semibold text-slate-900 dark:text-white">{badge.label}</p>
+        </div>
+      </div>
+
+      {!canSubmit && (
+        <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3 text-xs text-emerald-800 dark:text-emerald-200">
+          {status === 'verified'
+            ? 'Your profile and Aadhaar verification are both verified. Document upload is disabled.'
+            : 'Your Aadhaar verification submission is under review and locked while pending.'}
+        </div>
+      )}
 
       {profile?.aadhaarLast4 && (
         <p className="text-xs text-slate-600 dark:text-slate-300">
@@ -507,21 +499,6 @@ export function AadhaarVerificationCard() {
             Submit Aadhaar for Verification
           </PrimaryButton>
         </form>
-      )}
-
-      {status !== 'not_submitted' && (
-        <div className="flex justify-end border-t border-slate-200/80 pt-3 dark:border-white/10">
-          <PrimaryButton
-            type="button"
-            size="sm"
-            variant="danger"
-            loading={deleting}
-            onClick={handleDeleteDocs}
-            leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-          >
-            Delete My Aadhaar Documents
-          </PrimaryButton>
-        </div>
       )}
     </GlassCard>
   );

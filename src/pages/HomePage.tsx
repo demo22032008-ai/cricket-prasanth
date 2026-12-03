@@ -11,8 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '@/config/firebase';
-import { Navbar } from '@/components/layout/Navbar';
-import { Footer } from '@/components/layout/Footer';
+import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UserAvatar } from '@/components/ui/UserAvatar';
@@ -90,10 +89,8 @@ export function HomePage() {
   }, []);
 
   return (
-    <div className="flex min-h-screen flex-col bg-pitch-grid">
-      <Navbar />
-
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-12 px-4 py-10 sm:px-6 lg:px-8">
+    <DashboardLayout>
+      <div className="space-y-12">
         {/* 1. Welcome Section + 2. Total Registered Users */}
         <section className="text-center space-y-5">
           <h1 className="font-display text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-5xl">
@@ -300,9 +297,7 @@ export function HomePage() {
             </p>
           </GlassCard>
         </section>
-      </main>
-
-      <Footer />
+      </div>
 
       {/* Public Team Roster Modal */}
       {selectedTeam && (
@@ -354,6 +349,6 @@ export function HomePage() {
           </div>
         </div>
       )}
-    </div>
+    </DashboardLayout>
   );
 }

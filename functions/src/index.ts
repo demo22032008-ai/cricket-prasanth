@@ -8,7 +8,22 @@ const db = admin.firestore();
 const auth = admin.auth();
 
 type Role = 'pro_admin' | 'admin' | 'team_leader' | 'user';
-type VerificationStatus = 'not_verified' | 'pending' | 'verified' | 'rejected';
+type VerificationStatus = 'not_verified' | 'pending' | 'verified' | 'rejected' | 'resubmission_required';
+type ManualPaymentStatus =
+  | 'not_paid'
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'rejected'
+  | 'resubmission_required';
+
+function isPaymentApproved(status: unknown): boolean {
+  return status === 'approved' || status === 'paid';
+}
+
+function normalizeTransactionId(raw: string): string {
+  return raw.trim().replace(/\s+/g, '').toUpperCase();
+}
 type TournamentFormat = 'Knockout' | 'League' | 'Friendly';
 type TournamentStatus =
   | 'Draft'
@@ -199,6 +214,21 @@ export const adminUpdatePlayerProfile = onCall(async (request) => {
   const publicSnap = await publicRef.get();
   if (!publicSnap.exists) throw new HttpsError('not-found', 'Player profile not found.');
 
+  const existingData = publicSnap.data()!;
+  const isEditingProfileFields =
+    typeof data.displayName === 'string' ||
+    typeof data.hometown === 'string' ||
+    typeof data.battingStyle === 'string' ||
+    typeof data.bowlingStyle === 'string' ||
+    Array.isArray(data.cricketRoles);
+
+  if (existingData.verificationStatus === 'verified' && isEditingProfileFields) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Verified player profiles are locked and cannot be edited directly. Use the correction workflow.'
+    );
+  }
+
   const updates: Record<string, unknown> = {
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   };
@@ -240,7 +270,13 @@ export const adminVerifyPlayer = onCall(async (request) => {
     reason?: string;
   };
 
-  if (!playerId || (status !== 'verified' && status !== 'rejected' && status !== 'not_verified')) {
+  if (
+    !playerId ||
+    (status !== 'verified' &&
+      status !== 'rejected' &&
+      status !== 'resubmission_required' &&
+      status !== 'not_verified')
+  ) {
     throw new HttpsError('invalid-argument', 'Valid playerId and status are required.');
   }
 
@@ -249,6 +285,34 @@ export const adminVerifyPlayer = onCall(async (request) => {
   if (!publicSnap.exists) throw new HttpsError('not-found', 'Player not found.');
 
   const pData = publicSnap.data()!;
+  if (pData.isActive === false) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Deactivated players must be reactivated before verification actions.'
+    );
+  }
+  if (pData.verificationStatus === 'verified') {
+    throw new HttpsError(
+      'failed-precondition',
+      'Player is already verified and locked. Verification actions cannot be repeated.'
+    );
+  }
+  if (pData.verificationStatus === 'rejected' && status !== 'resubmission_required' && status !== 'not_verified') {
+    throw new HttpsError(
+      'failed-precondition',
+      'Rejected player must be reopened or resubmitted before approving or rejecting again.'
+    );
+  }
+  if (
+    pData.verificationStatus === 'resubmission_required' &&
+    (status === 'verified' || status === 'resubmission_required')
+  ) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Player must resubmit updated information before verification can be approved.'
+    );
+  }
+
   const now = admin.firestore.FieldValue.serverTimestamp();
 
   await publicRef.update({
@@ -398,31 +462,65 @@ export const adminVerifyTeam = onCall(async (request) => {
     reason?: string;
   };
 
-  if (!teamId || (status !== 'verified' && status !== 'rejected' && status !== 'not_verified')) {
+  if (
+    !teamId ||
+    (status !== 'verified' &&
+      status !== 'rejected' &&
+      status !== 'resubmission_required' &&
+      status !== 'not_verified')
+  ) {
     throw new HttpsError('invalid-argument', 'Valid teamId and status are required.');
   }
 
-  await db.collection('teams').doc(teamId).update({
+  const teamRef = db.collection('teams').doc(teamId);
+  const teamSnap = await teamRef.get();
+  if (!teamSnap.exists) throw new HttpsError('not-found', 'Team not found.');
+  const teamData = teamSnap.data()!;
+
+  const nextTeamStatus =
+    status === 'verified'
+      ? 'Verified'
+      : status === 'rejected'
+        ? 'Rejected'
+        : isPaymentApproved(teamData.paymentStatus)
+          ? 'Active'
+          : 'Payment Pending';
+
+  await teamRef.update({
     verificationStatus: status,
+    teamStatus: nextTeamStatus,
     verificationNote: typeof reason === 'string' ? reason.trim() : '',
     verifiedBy: actorUid,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
+
+  if (teamData.leaderUid) {
+    await db.collection('notifications').add({
+      uid: teamData.leaderUid,
+      title: `Team Verification: ${status.replace('_', ' ')}`,
+      message:
+        status === 'verified'
+          ? `Team ${teamData.name} is now Verified and eligible for tournament registration.`
+          : `Team ${teamData.name} status updated to ${status.replace('_', ' ')}${reason ? `: ${reason}` : '.'}`,
+      accent: status === 'verified' ? 'emerald' : 'blue',
+      read: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
 
   await writeAuditLog({
     actorUid,
     actorEmail: request.auth?.token.email,
     action: `ADMIN_TEAM_${status.toUpperCase()}`,
     targetId: teamId,
-    details: { reason: reason ?? '' },
+    details: { reason: reason ?? '', teamName: teamData.name ?? '' },
   });
 
-  return { success: true, status };
+  return { success: true, status, teamStatus: nextTeamStatus };
 });
 
 export const manageTeamRoster = onCall(async (request) => {
-  const actorUid = assertTeamLeader(request.auth);
-  const callerIsAdmin = isCallerAdmin(request.auth!.token);
+  const actorUid = assertAdmin(request.auth);
   const { teamId, playerId, action } = (request.data ?? {}) as {
     teamId?: string;
     playerId?: string;
@@ -434,86 +532,73 @@ export const manageTeamRoster = onCall(async (request) => {
   }
 
   const teamRef = db.collection('teams').doc(teamId);
-  const teamSnap = await teamRef.get();
-  if (!teamSnap.exists) throw new HttpsError('not-found', 'Team not found.');
+  const playerRef = db.collection('publicPlayers').doc(playerId);
 
-  const teamData = teamSnap.data()!;
-  if (!callerIsAdmin && teamData.leaderUid !== actorUid) {
-    throw new HttpsError('permission-denied', 'You can only manage your assigned team.');
-  }
+  await db.runTransaction(async (tx) => {
+    const [teamSnap, playerSnap] = await Promise.all([tx.get(teamRef), tx.get(playerRef)]);
+    if (!teamSnap.exists) throw new HttpsError('not-found', 'Team not found.');
+    if (!playerSnap.exists) throw new HttpsError('not-found', 'Player profile not found.');
 
-  const playerSnap = await db.collection('publicPlayers').doc(playerId).get();
-  if (!playerSnap.exists) throw new HttpsError('not-found', 'Player profile not found.');
-  const pData = playerSnap.data()!;
+    const teamData = teamSnap.data()!;
+    const pData = playerSnap.data()!;
+    const roster = Array.isArray(teamData.roster) ? [...teamData.roster] : [];
+    const rosterUids = Array.isArray(teamData.rosterUids) ? [...teamData.rosterUids] : [];
+    const now = admin.firestore.FieldValue.serverTimestamp();
 
-  const roster = Array.isArray(teamData.roster) ? [...teamData.roster] : [];
-  const rosterUids = Array.isArray(teamData.rosterUids) ? [...teamData.rosterUids] : [];
-  const now = admin.firestore.FieldValue.serverTimestamp();
-
-  if (action === 'add') {
-    if (pData.teamId && pData.teamId !== teamId) {
-      throw new HttpsError(
-        'already-exists',
-        `${pData.displayName} is already assigned to another community team (${pData.teamName ?? pData.teamId}).`
-      );
-    }
-    if (!rosterUids.includes(pData.uid)) {
-      roster.push({
-        uid: pData.uid,
-        playerId: pData.playerId,
-        displayName: pData.displayName,
-        photoURL: pData.photoURL ?? null,
-        hometown: pData.hometown ?? '',
-        cricketRoles: pData.cricketRoles ?? [],
-        isAdminCreated: Boolean(pData.isAdminCreated),
-        verificationStatus: pData.verificationStatus ?? 'not_verified',
-        joinedAt: new Date().toISOString(),
-      });
-      rosterUids.push(pData.uid);
-    }
-    await db.collection('publicPlayers').doc(playerId).update({
-      teamId,
-      teamName: teamData.name,
-      updatedAt: now,
-    });
-  } else {
-    if (!callerIsAdmin) {
-      const approvedApps = await db
-        .collection('tournamentApplications')
-        .where('teamId', '==', teamId)
-        .where('status', '==', 'Approved')
-        .limit(1)
-        .get();
-      if (!approvedApps.empty) {
+    if (action === 'add') {
+      if (pData.verificationStatus !== 'verified') {
+        throw new HttpsError('failed-precondition', 'Player verification is required before joining a team.');
+      }
+      if (pData.teamId && pData.teamId !== teamId) {
         throw new HttpsError(
-          'failed-precondition',
-          'Cannot remove players while your team has an approved tournament roster. Contact Pro Admin for an exception.'
+          'already-exists',
+          `${pData.displayName} is already assigned to another active team (${pData.teamName ?? pData.teamId}).`
         );
       }
+      if (!rosterUids.includes(pData.uid)) {
+        roster.push({
+          uid: pData.uid,
+          playerId: pData.playerId,
+          displayName: pData.displayName,
+          photoURL: pData.photoURL ?? null,
+          hometown: pData.hometown ?? '',
+          cricketRoles: pData.cricketRoles ?? [],
+          isAdminCreated: Boolean(pData.isAdminCreated),
+          verificationStatus: pData.verificationStatus ?? 'not_verified',
+          joinedAt: new Date().toISOString(),
+        });
+        rosterUids.push(pData.uid);
+      }
+      tx.update(playerRef, { teamId, teamName: teamData.name, updatedAt: now });
+      tx.update(teamRef, { roster, rosterUids, updatedAt: now });
+    } else {
+      const nextRoster = roster.filter((m: { playerId: string }) => m.playerId !== playerId);
+      const nextUids = rosterUids.filter((id: string) => id !== pData.uid);
+      tx.update(teamRef, { roster: nextRoster, rosterUids: nextUids, updatedAt: now });
+      tx.update(playerRef, { teamId: null, teamName: null, updatedAt: now });
     }
-    const nextRoster = roster.filter((m: { playerId: string }) => m.playerId !== playerId);
-    const nextUids = rosterUids.filter((id: string) => id !== pData.uid);
-    await teamRef.update({ roster: nextRoster, rosterUids: nextUids, updatedAt: now });
-    await db.collection('publicPlayers').doc(playerId).update({
-      teamId: null,
-      teamName: null,
-      updatedAt: now,
-    });
-    return { success: true };
-  }
+  });
 
-  await teamRef.update({ roster, rosterUids, updatedAt: now });
+  await writeAuditLog({
+    actorUid,
+    actorEmail: request.auth?.token.email,
+    action: `ADMIN_ROSTER_${action.toUpperCase()}`,
+    targetId: `${teamId}:${playerId}`,
+    details: { teamId, playerId },
+  });
+
   return { success: true };
 });
 
 export const leaderUpdateTeam = onCall(async (request) => {
   const actorUid = assertTeamLeader(request.auth);
   const callerIsAdmin = isCallerAdmin(request.auth!.token);
-  const { teamId, name, town, description, logoURL, submitForVerification } =
+  const { teamId, name, town, gameCategory, description, logoURL, submitForVerification } =
     (request.data ?? {}) as {
       teamId?: string;
       name?: string;
       town?: string;
+      gameCategory?: string;
       description?: string;
       logoURL?: string | null;
       submitForVerification?: boolean;
@@ -529,14 +614,63 @@ export const leaderUpdateTeam = onCall(async (request) => {
     throw new HttpsError('permission-denied', 'You can only edit your assigned team.');
   }
 
+  const nextName = typeof name === 'string' && name.trim().length >= 2 ? name.trim() : tData.name;
+  const nextTown = typeof town === 'string' && town.trim().length >= 2 ? town.trim() : tData.town;
+  const nextGame =
+    typeof gameCategory === 'string' && gameCategory.trim().length >= 2
+      ? gameCategory.trim()
+      : tData.gameCategory || 'Cricket';
+  const nextDesc = typeof description === 'string' ? description.trim() : tData.description || '';
+  const nextLogo = logoURL !== undefined ? logoURL : tData.logoURL;
+
+  const coreChanged =
+    nextName !== tData.name || nextTown !== tData.town || nextGame !== (tData.gameCategory || 'Cricket');
+
   const updates: Record<string, unknown> = {
+    name: nextName,
+    town: nextTown,
+    gameCategory: nextGame,
+    description: nextDesc,
+    logoURL: nextLogo ?? null,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   };
-  if (typeof name === 'string' && name.trim().length >= 2) updates.name = name.trim();
-  if (typeof town === 'string' && town.trim().length >= 2) updates.town = town.trim();
-  if (typeof description === 'string') updates.description = description.trim();
-  if (logoURL !== undefined) updates.logoURL = logoURL;
-  if (submitForVerification) updates.verificationStatus = 'pending';
+
+  if (submitForVerification) {
+    if (!isPaymentApproved(tData.paymentStatus)) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Team creation fee payment must be verified before submitting for team verification.'
+      );
+    }
+    if (!nextName || !nextTown || !nextLogo) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Complete team name, city/location, and team logo are required before verification.'
+      );
+    }
+    const roster = Array.isArray(tData.roster) ? tData.roster : [];
+    if (roster.length < 2) {
+      throw new HttpsError(
+        'failed-precondition',
+        'At least 2 verified players (including accepted invitations) are required before verification.'
+      );
+    }
+    const unverified = roster.find(
+      (m: { verificationStatus?: string }) => m.verificationStatus !== 'verified'
+    );
+    if (unverified) {
+      throw new HttpsError(
+        'failed-precondition',
+        `All roster members must be verified players before team verification (${unverified.displayName ?? ''}).`
+      );
+    }
+    updates.verificationStatus = 'pending';
+    updates.teamStatus = 'Verification Pending';
+  } else if (coreChanged && tData.verificationStatus === 'verified') {
+    updates.verificationStatus = 'not_verified';
+    updates.teamStatus = isPaymentApproved(tData.paymentStatus) ? 'Active' : 'Payment Pending';
+    updates.verificationNote = 'Core team details changed; re-verification required.';
+  }
 
   await teamRef.update(updates);
   return { success: true };
@@ -579,7 +713,12 @@ export const proAdminUpsertTournament = onCall(async (request) => {
     description?: string;
     bannerUrl?: string | null;
     location?: string;
+    gameCategory?: string;
     format?: TournamentFormat;
+    registrationFeeInr?: number;
+    paymentQrUrl?: string | null;
+    paymentInstructions?: string;
+    paymentDeadlineAt?: string;
     maxTeams?: number;
     minPlayers?: number;
     maxPlayers?: number;
@@ -642,7 +781,17 @@ export const proAdminUpsertTournament = onCall(async (request) => {
     description: typeof data.description === 'string' ? data.description.trim() : '',
     bannerUrl: data.bannerUrl ?? null,
     location,
+    gameCategory:
+      typeof data.gameCategory === 'string' && data.gameCategory.trim()
+        ? data.gameCategory.trim()
+        : 'Cricket',
     format,
+    registrationFeeInr: Math.max(0, Number(data.registrationFeeInr ?? 0)),
+    paymentQrUrl: data.paymentQrUrl ?? null,
+    paymentInstructions:
+      typeof data.paymentInstructions === 'string' ? data.paymentInstructions.trim() : '',
+    paymentDeadlineAt:
+      typeof data.paymentDeadlineAt === 'string' ? data.paymentDeadlineAt : '',
     maxTeams,
     minPlayers,
     maxPlayers,
@@ -837,6 +986,45 @@ export const applyTeamToTournament = onCall(async (request) => {
     if (t.registeredTeamsCount >= t.maxTeams) {
       throw new HttpsError('failed-precondition', 'Maximum team slots have been filled.');
     }
+    if (team.teamStatus === 'Suspended') {
+      throw new HttpsError('failed-precondition', 'Suspended teams cannot register for tournaments.');
+    }
+    if (!isPaymentApproved(team.paymentStatus)) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Team creation payment must be approved by Admin before applying for a tournament.'
+      );
+    }
+    const feeInr = Number(t.registrationFeeInr ?? 0);
+    let tourPaymentStatus: ManualPaymentStatus = feeInr > 0 ? 'not_paid' : 'approved';
+    let tourPaymentId = '';
+    if (feeInr > 0) {
+      const tourPaySnap = await tx.get(
+        db
+          .collection('tournamentPayments')
+          .where('tournamentId', '==', tournamentId)
+          .where('teamId', '==', teamId)
+          .limit(1)
+      );
+      if (tourPaySnap.empty || !isPaymentApproved(tourPaySnap.docs[0].data().status)) {
+        throw new HttpsError(
+          'failed-precondition',
+          'Tournament registration fee payment must be approved by the Tournament Organizer before submitting your application.'
+        );
+      }
+      tourPaymentStatus = 'approved';
+      tourPaymentId = tourPaySnap.docs[0].id;
+    }
+    if (
+      t.gameCategory &&
+      team.gameCategory &&
+      String(t.gameCategory).toLowerCase() !== String(team.gameCategory).toLowerCase()
+    ) {
+      throw new HttpsError(
+        'failed-precondition',
+        `Team category (${team.gameCategory}) does not match tournament category (${t.gameCategory}).`
+      );
+    }
     if (t.requireVerifiedTeam && team.verificationStatus !== 'verified') {
       throw new HttpsError(
         'failed-precondition',
@@ -923,6 +1111,8 @@ export const applyTeamToTournament = onCall(async (request) => {
       roster: selectedRoster,
       rosterUids: selectedUids,
       eligibilityPassed: true,
+      paymentStatus: tourPaymentStatus,
+      ...(tourPaymentId ? { paymentId: tourPaymentId } : {}),
       status: 'Submitted' as ApplicationStatus,
       rejectionReason: '',
       submittedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -1555,4 +1745,938 @@ export const proAdminSetUserRole = onCall(async (request) => {
   });
 
   return { success: true, role, canVerifyAadhaar: aadhaarAccess };
+});
+
+// ============================================================================
+// Team Leader Requests, Payments, Invitations & Membership Governance
+// ============================================================================
+
+export const reviewTeamLeaderRequest = onCall(async (request) => {
+  const actorUid = assertAdmin(request.auth);
+  const { targetUid, decision, note } = (request.data ?? {}) as {
+    targetUid?: string;
+    decision?: 'approved' | 'rejected' | 'resubmission_required';
+    note?: string;
+  };
+
+  if (
+    !targetUid ||
+    (decision !== 'approved' && decision !== 'rejected' && decision !== 'resubmission_required')
+  ) {
+    throw new HttpsError('invalid-argument', 'Valid targetUid and decision are required.');
+  }
+
+  const reqRef = db.collection('teamLeaderRequests').doc(targetUid);
+  const reqSnap = await reqRef.get();
+  if (!reqSnap.exists) throw new HttpsError('not-found', 'Team Leader request not found.');
+  const reqData = reqSnap.data()!;
+
+  const userRef = db.collection('users').doc(targetUid);
+  const userSnap = await userRef.get();
+  if (!userSnap.exists) throw new HttpsError('not-found', 'User not found.');
+  const uData = userSnap.data()!;
+
+  if (decision === 'approved' && uData.verificationStatus !== 'verified') {
+    throw new HttpsError('failed-precondition', 'Player must be Verified before becoming a Team Leader.');
+  }
+
+  const trimmedNote = typeof note === 'string' ? note.trim() : '';
+  if ((decision === 'rejected' || decision === 'resubmission_required') && trimmedNote.length < 3) {
+    throw new HttpsError('invalid-argument', 'A reviewer note is required for rejection or resubmission.');
+  }
+
+  await reqRef.update({
+    status: decision,
+    reviewerNote: trimmedNote,
+    reviewedBy: actorUid,
+    reviewedAt: new Date().toISOString(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  if (decision === 'approved') {
+    const existingRecord = await auth.getUser(targetUid);
+    const currentClaims = existingRecord.customClaims ?? {};
+    const nextRole = uData.role === 'admin' || uData.role === 'pro_admin' ? uData.role : 'team_leader';
+
+    await auth.setCustomUserClaims(targetUid, {
+      ...currentClaims,
+      role: nextRole,
+      isTeamLeader: true,
+    });
+    await userRef.update({
+      role: nextRole,
+      isTeamLeader: true,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
+
+  await db.collection('notifications').add({
+    uid: targetUid,
+    title: `Team Leader Request: ${decision.replace('_', ' ')}`,
+    message:
+      decision === 'approved'
+        ? `Your Team Leader request for ${reqData.proposedTeamName ?? 'your team'} was approved.`
+        : `Your Team Leader request status: ${decision.replace('_', ' ')}${trimmedNote ? ` (${trimmedNote})` : ''}`,
+    accent: decision === 'approved' ? 'emerald' : 'blue',
+    read: false,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  await writeAuditLog({
+    actorUid,
+    actorEmail: request.auth?.token.email,
+    action: `ADMIN_TEAM_LEADER_REQUEST_${decision.toUpperCase()}`,
+    targetId: targetUid,
+    details: { proposedTeamName: reqData.proposedTeamName ?? '', note: trimmedNote },
+  });
+
+  return { success: true, decision };
+});
+
+// ============================================================================
+// Manual UPI QR Payments & Admin Verification (No Razorpay / External Gateway)
+// ============================================================================
+
+export const submitTeamCreationPayment = onCall(async (request) => {
+  const actorUid = assertTeamLeader(request.auth);
+  const {
+    teamId,
+    transactionId,
+    payerName,
+    screenshotStoragePath,
+    screenshotDataUrl,
+    confirmed,
+  } = (request.data ?? {}) as {
+    teamId?: string;
+    transactionId?: string;
+    payerName?: string;
+    screenshotStoragePath?: string | null;
+    screenshotDataUrl?: string | null;
+    confirmed?: boolean;
+  };
+
+  if (!teamId || !confirmed) {
+    throw new HttpsError('invalid-argument', 'teamId and payment confirmation are required.');
+  }
+  const cleanTxId = typeof transactionId === 'string' ? normalizeTransactionId(transactionId) : '';
+  if (cleanTxId.length < 6) {
+    throw new HttpsError('invalid-argument', 'A valid UPI Transaction ID / UTR (min 6 chars) is required.');
+  }
+  if (!screenshotStoragePath && !screenshotDataUrl) {
+    throw new HttpsError('invalid-argument', 'Payment screenshot upload is required.');
+  }
+
+  const teamRef = db.collection('teams').doc(teamId);
+  const cfgRef = db.collection('siteConfig').doc('public');
+  const usedTxRef = db.collection('usedTransactionIds').doc(cleanTxId);
+
+  const paymentId = await db.runTransaction(async (tx) => {
+    const [teamSnap, cfgSnap, usedTxSnap] = await Promise.all([
+      tx.get(teamRef),
+      tx.get(cfgRef),
+      tx.get(usedTxRef),
+    ]);
+
+    if (!teamSnap.exists) throw new HttpsError('not-found', 'Team not found.');
+    const teamData = teamSnap.data()!;
+
+    if (teamData.leaderUid !== actorUid && !isCallerAdmin(request.auth!.token)) {
+      throw new HttpsError('permission-denied', 'Only the Team Leader can submit team payment.');
+    }
+    if (isPaymentApproved(teamData.paymentStatus)) {
+      throw new HttpsError('already-exists', 'Team creation payment has already been approved.');
+    }
+    if (teamData.paymentStatus === 'submitted' || teamData.paymentStatus === 'under_review') {
+      throw new HttpsError('already-exists', 'A payment submission is already waiting for Admin review.');
+    }
+
+    const cfgData = cfgSnap.exists ? cfgSnap.data()! : {};
+    if (!cfgData.teamCreationQrUrl) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Team creation payment QR code is not configured by Admin yet.'
+      );
+    }
+
+    if (usedTxSnap.exists) {
+      throw new HttpsError(
+        'already-exists',
+        'This UPI Transaction ID / UTR has already been used for a payment submission.'
+      );
+    }
+
+    const feeAmount =
+      typeof cfgData.teamCreationFeeInr === 'number'
+        ? Math.max(1, Number(cfgData.teamCreationFeeInr))
+        : 499;
+    const submittedAt = new Date().toISOString();
+    const nowServer = admin.firestore.FieldValue.serverTimestamp();
+
+    const payRef = teamData.paymentId
+      ? db.collection('teamPayments').doc(String(teamData.paymentId))
+      : db.collection('teamPayments').doc();
+
+    tx.set(usedTxRef, {
+      transactionId: cleanTxId,
+      scope: 'team_creation',
+      paymentId: payRef.id,
+      teamId,
+      submittedByUid: actorUid,
+      createdAt: nowServer,
+    });
+
+    tx.set(
+      payRef,
+      {
+        paymentId: payRef.id,
+        teamId,
+        teamName: teamData.name ?? '',
+        leaderUid: actorUid,
+        leaderName: teamData.leaderName ?? '',
+        amount: feeAmount,
+        currency: 'INR',
+        transactionId: cleanTxId,
+        payerName: typeof payerName === 'string' ? payerName.trim() : '',
+        screenshotStoragePath: screenshotStoragePath ?? null,
+        screenshotDataUrl: screenshotDataUrl ?? null,
+        status: 'submitted' as ManualPaymentStatus,
+        rejectionReason: '',
+        submittedAt,
+        updatedAt: nowServer,
+      },
+      { merge: true }
+    );
+
+    tx.update(teamRef, {
+      paymentStatus: 'submitted',
+      paymentAmount: feeAmount,
+      paymentCurrency: 'INR',
+      paymentId: payRef.id,
+      paymentReference: cleanTxId,
+      updatedAt: nowServer,
+    });
+
+    return payRef.id;
+  });
+
+  await writeAuditLog({
+    actorUid,
+    actorEmail: request.auth?.token.email,
+    action: 'TEAM_PAYMENT_SUBMITTED',
+    targetId: paymentId,
+    details: { teamId, transactionId: cleanTxId },
+  });
+
+  return { success: true, paymentId, status: 'submitted' };
+});
+
+export const adminReviewTeamPayment = onCall(async (request) => {
+  const actorUid = assertAdmin(request.auth);
+  const { paymentId, decision, reason } = (request.data ?? {}) as {
+    paymentId?: string;
+    decision?: 'under_review' | 'approved' | 'rejected' | 'resubmission_required';
+    reason?: string;
+  };
+
+  if (
+    !paymentId ||
+    (decision !== 'under_review' &&
+      decision !== 'approved' &&
+      decision !== 'rejected' &&
+      decision !== 'resubmission_required')
+  ) {
+    throw new HttpsError('invalid-argument', 'Valid paymentId and decision are required.');
+  }
+
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  if ((decision === 'rejected' || decision === 'resubmission_required') && trimmedReason.length < 3) {
+    throw new HttpsError('invalid-argument', 'A reason (min 3 characters) is required.');
+  }
+
+  const paymentRef = db.collection('teamPayments').doc(paymentId);
+  let pDataCopy: FirebaseFirestore.DocumentData | null = null;
+
+  await db.runTransaction(async (tx) => {
+    const pSnap = await tx.get(paymentRef);
+    if (!pSnap.exists) throw new HttpsError('not-found', 'Team payment record not found.');
+    const pData = pSnap.data()!;
+    pDataCopy = pData;
+
+    if (isPaymentApproved(pData.status)) {
+      throw new HttpsError('already-exists', 'Team payment has already been approved.');
+    }
+
+    const teamRef = db.collection('teams').doc(String(pData.teamId));
+    const reviewedAt = new Date().toISOString();
+    const nowServer = admin.firestore.FieldValue.serverTimestamp();
+
+    tx.update(paymentRef, {
+      status: decision,
+      rejectionReason: trimmedReason,
+      reviewedBy: actorUid,
+      reviewedAt,
+      updatedAt: nowServer,
+    });
+
+    if (decision === 'approved') {
+      tx.update(teamRef, {
+        paymentStatus: 'approved',
+        paymentReference: pData.transactionId ?? '',
+        paidAt: reviewedAt,
+        teamStatus: 'Active',
+        updatedAt: nowServer,
+      });
+    } else {
+      tx.update(teamRef, {
+        paymentStatus: decision,
+        teamStatus: 'Payment Pending',
+        updatedAt: nowServer,
+      });
+    }
+  });
+
+  if (pDataCopy) {
+    const info = pDataCopy as Record<string, unknown>;
+    if (info.leaderUid) {
+      await db.collection('notifications').add({
+        uid: info.leaderUid,
+        title: `Team Payment ${decision.replace('_', ' ')}`,
+        message:
+          decision === 'approved'
+            ? `Your team creation payment for ${info.teamName} is approved! Your team is now Active.`
+            : `Team payment update for ${info.teamName}: ${decision.replace('_', ' ')}${trimmedReason ? ` (${trimmedReason})` : ''}`,
+        accent: decision === 'approved' ? 'emerald' : 'blue',
+        read: false,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+    await writeAuditLog({
+      actorUid,
+      actorEmail: request.auth?.token.email,
+      action: `ADMIN_TEAM_PAYMENT_${decision.toUpperCase()}`,
+      targetId: paymentId,
+      details: { teamId: info.teamId, reason: trimmedReason },
+    });
+  }
+
+  return { success: true, decision };
+});
+
+export const submitTournamentPayment = onCall(async (request) => {
+  const actorUid = assertTeamLeader(request.auth);
+  const {
+    tournamentId,
+    teamId,
+    transactionId,
+    payerName,
+    screenshotStoragePath,
+    screenshotDataUrl,
+    confirmed,
+  } = (request.data ?? {}) as {
+    tournamentId?: string;
+    teamId?: string;
+    transactionId?: string;
+    payerName?: string;
+    screenshotStoragePath?: string | null;
+    screenshotDataUrl?: string | null;
+    confirmed?: boolean;
+  };
+
+  if (!tournamentId || !teamId || !confirmed) {
+    throw new HttpsError(
+      'invalid-argument',
+      'tournamentId, teamId, and confirmation are required.'
+    );
+  }
+  const cleanTxId = typeof transactionId === 'string' ? normalizeTransactionId(transactionId) : '';
+  if (cleanTxId.length < 6) {
+    throw new HttpsError(
+      'invalid-argument',
+      'A valid UPI Transaction ID / UTR (min 6 chars) is required.'
+    );
+  }
+  if (!screenshotStoragePath && !screenshotDataUrl) {
+    throw new HttpsError('invalid-argument', 'Payment screenshot upload is required.');
+  }
+
+  const tournamentRef = db.collection('tournaments').doc(tournamentId);
+  const teamRef = db.collection('teams').doc(teamId);
+  const payDocId = `${tournamentId}_${teamId}`;
+  const payRef = db.collection('tournamentPayments').doc(payDocId);
+  const usedTxRef = db.collection('usedTransactionIds').doc(cleanTxId);
+
+  await db.runTransaction(async (tx) => {
+    const [tSnap, teamSnap, existingPaySnap, usedTxSnap] = await Promise.all([
+      tx.get(tournamentRef),
+      tx.get(teamRef),
+      tx.get(payRef),
+      tx.get(usedTxRef),
+    ]);
+
+    if (!tSnap.exists) throw new HttpsError('not-found', 'Tournament not found.');
+    if (!teamSnap.exists) throw new HttpsError('not-found', 'Team not found.');
+
+    const t = tSnap.data()!;
+    const team = teamSnap.data()!;
+
+    if (team.leaderUid !== actorUid && !isCallerAdmin(request.auth!.token)) {
+      throw new HttpsError('permission-denied', 'Only the Team Leader can pay for this team.');
+    }
+    if (!isPaymentApproved(team.paymentStatus)) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Complete and verify team creation payment before paying for a tournament.'
+      );
+    }
+    if (team.verificationStatus !== 'verified') {
+      throw new HttpsError(
+        'failed-precondition',
+        'Only Admin-Verified teams can submit tournament payments.'
+      );
+    }
+    if (!t.paymentQrUrl) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Payment is not available yet — tournament organizer has not uploaded a payment QR code.'
+      );
+    }
+    if (t.paymentDeadlineAt && Date.now() > Date.parse(String(t.paymentDeadlineAt))) {
+      throw new HttpsError('failed-precondition', 'Tournament payment deadline has passed.');
+    }
+
+    if (existingPaySnap.exists) {
+      const existingStatus = existingPaySnap.data()!.status as ManualPaymentStatus;
+      if (isPaymentApproved(existingStatus)) {
+        throw new HttpsError('already-exists', 'Tournament payment has already been approved.');
+      }
+      if (existingStatus === 'submitted' || existingStatus === 'under_review') {
+        throw new HttpsError(
+          'already-exists',
+          'Payment has already been submitted and is waiting for Pro Admin verification.'
+        );
+      }
+    }
+
+    if (usedTxSnap.exists) {
+      throw new HttpsError(
+        'already-exists',
+        'This UPI Transaction ID / UTR has already been submitted.'
+      );
+    }
+
+    const amount = Math.max(0, Number(t.registrationFeeInr ?? 0));
+    const submittedAt = new Date().toISOString();
+    const nowServer = admin.firestore.FieldValue.serverTimestamp();
+
+    tx.set(usedTxRef, {
+      transactionId: cleanTxId,
+      scope: 'tournament',
+      paymentId: payDocId,
+      tournamentId,
+      teamId,
+      submittedByUid: actorUid,
+      createdAt: nowServer,
+    });
+
+    tx.set(
+      payRef,
+      {
+        paymentId: payDocId,
+        tournamentId,
+        tournamentName: t.tournamentName ?? '',
+        teamId,
+        teamName: team.name ?? '',
+        leaderUid: actorUid,
+        leaderName: team.leaderName ?? '',
+        amount,
+        currency: 'INR',
+        transactionId: cleanTxId,
+        payerName: typeof payerName === 'string' ? payerName.trim() : '',
+        screenshotStoragePath: screenshotStoragePath ?? null,
+        screenshotDataUrl: screenshotDataUrl ?? null,
+        status: 'submitted' as ManualPaymentStatus,
+        rejectionReason: '',
+        submittedAt,
+        updatedAt: nowServer,
+      },
+      { merge: true }
+    );
+  });
+
+  await writeAuditLog({
+    actorUid,
+    actorEmail: request.auth?.token.email,
+    action: 'TOURNAMENT_PAYMENT_SUBMITTED',
+    targetId: payDocId,
+    details: { tournamentId, teamId, transactionId: cleanTxId },
+  });
+
+  return { success: true, paymentId: payDocId, status: 'submitted' };
+});
+
+export const proAdminReviewTournamentPayment = onCall(async (request) => {
+  const actorUid = assertProAdmin(request.auth);
+  const { paymentId, decision, reason } = (request.data ?? {}) as {
+    paymentId?: string;
+    decision?: 'under_review' | 'approved' | 'rejected' | 'resubmission_required';
+    reason?: string;
+  };
+
+  if (
+    !paymentId ||
+    (decision !== 'under_review' &&
+      decision !== 'approved' &&
+      decision !== 'rejected' &&
+      decision !== 'resubmission_required')
+  ) {
+    throw new HttpsError('invalid-argument', 'Valid paymentId and decision are required.');
+  }
+
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  if ((decision === 'rejected' || decision === 'resubmission_required') && trimmedReason.length < 3) {
+    throw new HttpsError('invalid-argument', 'A reason (min 3 characters) is required.');
+  }
+
+  const payRef = db.collection('tournamentPayments').doc(paymentId);
+  let pDataCopy: FirebaseFirestore.DocumentData | null = null;
+
+  await db.runTransaction(async (tx) => {
+    const pSnap = await tx.get(payRef);
+    if (!pSnap.exists) throw new HttpsError('not-found', 'Tournament payment record not found.');
+    const pData = pSnap.data()!;
+    pDataCopy = pData;
+
+    if (isPaymentApproved(pData.status)) {
+      throw new HttpsError('already-exists', 'Tournament payment is already approved.');
+    }
+
+    const appsSnap = await tx.get(
+      db
+        .collection('tournamentApplications')
+        .where('tournamentId', '==', pData.tournamentId)
+        .where('teamId', '==', pData.teamId)
+        .limit(5)
+    );
+
+    const reviewedAt = new Date().toISOString();
+    const nowServer = admin.firestore.FieldValue.serverTimestamp();
+
+    tx.update(payRef, {
+      status: decision,
+      rejectionReason: trimmedReason,
+      reviewedBy: actorUid,
+      reviewedAt,
+      updatedAt: nowServer,
+    });
+
+    for (const appDoc of appsSnap.docs) {
+      tx.update(appDoc.ref, {
+        paymentStatus: decision,
+        paymentId,
+        updatedAt: nowServer,
+      });
+    }
+  });
+
+  if (pDataCopy) {
+    const info = pDataCopy as Record<string, unknown>;
+    if (info.leaderUid) {
+      await db.collection('notifications').add({
+        uid: info.leaderUid,
+        title: `Tournament Payment ${decision.replace('_', ' ')}`,
+        message:
+          decision === 'approved'
+            ? `Your registration payment for ${info.tournamentName} (${info.teamName}) is approved. You can now proceed with tournament registration.`
+            : `Tournament payment update for ${info.tournamentName}: ${decision.replace('_', ' ')}${trimmedReason ? ` (${trimmedReason})` : ''}`,
+        accent: decision === 'approved' ? 'emerald' : 'blue',
+        read: false,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+    await writeAuditLog({
+      actorUid,
+      actorEmail: request.auth?.token.email,
+      action: `PRO_ADMIN_TOURNAMENT_PAYMENT_${decision.toUpperCase()}`,
+      targetId: paymentId,
+      details: {
+        tournamentId: info.tournamentId,
+        teamId: info.teamId,
+        reason: trimmedReason,
+      },
+    });
+  }
+
+  return { success: true, decision };
+});
+
+export const sendTeamInvitation = onCall(async (request) => {
+  const actorUid = assertTeamLeader(request.auth);
+  const { teamId, playerId } = (request.data ?? {}) as { teamId?: string; playerId?: string };
+  if (!teamId || !playerId) throw new HttpsError('invalid-argument', 'teamId and playerId required.');
+
+  const teamSnap = await db.collection('teams').doc(teamId).get();
+  if (!teamSnap.exists) throw new HttpsError('not-found', 'Team not found.');
+  const team = teamSnap.data()!;
+
+  if (team.leaderUid !== actorUid && !isCallerAdmin(request.auth!.token)) {
+    throw new HttpsError('permission-denied', 'Only this Team Leader can invite players.');
+  }
+  if (!isPaymentApproved(team.paymentStatus) && team.teamStatus !== 'Active' && team.teamStatus !== 'Verified') {
+    throw new HttpsError('failed-precondition', 'Complete team payment and activation before inviting players.');
+  }
+
+  const pSnap = await db.collection('publicPlayers').doc(playerId).get();
+  if (!pSnap.exists) throw new HttpsError('not-found', 'Player not found.');
+  const p = pSnap.data()!;
+
+  if (p.uid === team.leaderUid) {
+    throw new HttpsError('invalid-argument', 'Team Leader is already part of the team.');
+  }
+  if (p.verificationStatus !== 'verified') {
+    throw new HttpsError('failed-precondition', 'Player verification is required before joining a team.');
+  }
+  if (p.teamId) {
+    throw new HttpsError('already-exists', `Player already belongs to an active team (${p.teamName ?? p.teamId}).`);
+  }
+
+  const existingInvites = await db
+    .collection('teamInvitations')
+    .where('teamId', '==', teamId)
+    .where('playerId', '==', playerId)
+    .where('status', '==', 'Pending')
+    .limit(1)
+    .get();
+  if (!existingInvites.empty) {
+    throw new HttpsError('already-exists', 'A pending invitation has already been sent to this player.');
+  }
+
+  const invRef = db.collection('teamInvitations').doc();
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  await invRef.set({
+    invitationId: invRef.id,
+    teamId,
+    teamName: team.name ?? '',
+    teamLogoURL: team.logoURL ?? null,
+    gameCategory: team.gameCategory ?? 'Cricket',
+    leaderUid: team.leaderUid,
+    leaderName: team.leaderName ?? '',
+    playerUid: p.uid,
+    playerId: p.playerId,
+    playerName: p.displayName ?? '',
+    playerUsername: p.username ?? '',
+    status: 'Pending',
+    expiresAt,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  if (p.uid && !String(p.uid).startsWith('manual_')) {
+    await db.collection('notifications').add({
+      uid: p.uid,
+      title: 'Team Invitation Received',
+      message: `${team.leaderName} invited you to join ${team.name}.`,
+      accent: 'emerald',
+      read: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
+
+  return { success: true, invitationId: invRef.id };
+});
+
+export const cancelTeamInvitation = onCall(async (request) => {
+  const actorUid = assertTeamLeader(request.auth);
+  const { invitationId } = (request.data ?? {}) as { invitationId?: string };
+  if (!invitationId) throw new HttpsError('invalid-argument', 'invitationId is required.');
+
+  const invRef = db.collection('teamInvitations').doc(invitationId);
+  const snap = await invRef.get();
+  if (!snap.exists) throw new HttpsError('not-found', 'Invitation not found.');
+  const data = snap.data()!;
+  if (data.leaderUid !== actorUid && !isCallerAdmin(request.auth!.token)) {
+    throw new HttpsError('permission-denied', 'Unauthorized.');
+  }
+  if (data.status !== 'Pending') {
+    throw new HttpsError('failed-precondition', 'Only pending invitations can be cancelled.');
+  }
+
+  await invRef.update({
+    status: 'Cancelled',
+    respondedAt: new Date().toISOString(),
+  });
+  return { success: true };
+});
+
+export const respondTeamInvitation = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+  const actorUid = request.auth.uid;
+  const { invitationId, accept } = (request.data ?? {}) as {
+    invitationId?: string;
+    accept?: boolean;
+  };
+  if (!invitationId || typeof accept !== 'boolean') {
+    throw new HttpsError('invalid-argument', 'invitationId and accept boolean are required.');
+  }
+
+  const invRef = db.collection('teamInvitations').doc(invitationId);
+
+  await db.runTransaction(async (tx) => {
+    const invSnap = await tx.get(invRef);
+    if (!invSnap.exists) throw new HttpsError('not-found', 'Invitation not found.');
+    const inv = invSnap.data()!;
+
+    if (inv.playerUid !== actorUid) {
+      throw new HttpsError('permission-denied', 'Only the invited player can respond.');
+    }
+    if (inv.status !== 'Pending') {
+      throw new HttpsError('failed-precondition', `Invitation is already ${inv.status}.`);
+    }
+    if (inv.expiresAt && Date.parse(inv.expiresAt) < Date.now()) {
+      tx.update(invRef, { status: 'Expired', respondedAt: new Date().toISOString() });
+      throw new HttpsError('failed-precondition', 'This invitation has expired.');
+    }
+
+    if (!accept) {
+      tx.update(invRef, { status: 'Declined', respondedAt: new Date().toISOString() });
+      return;
+    }
+
+    const teamRef = db.collection('teams').doc(inv.teamId as string);
+    const playerRef = db.collection('publicPlayers').doc(inv.playerId as string);
+    const userRef = db.collection('users').doc(actorUid);
+    const [teamSnap, playerSnap] = await Promise.all([tx.get(teamRef), tx.get(playerRef)]);
+
+    if (!teamSnap.exists) throw new HttpsError('not-found', 'Team no longer exists.');
+    if (!playerSnap.exists) throw new HttpsError('not-found', 'Player profile not found.');
+
+    const team = teamSnap.data()!;
+    const pData = playerSnap.data()!;
+
+    if (pData.verificationStatus !== 'verified') {
+      throw new HttpsError('failed-precondition', 'Your profile must be Verified to join a team.');
+    }
+    if (team.teamStatus === 'Suspended' || (!isPaymentApproved(team.paymentStatus) && team.teamStatus !== 'Active' && team.teamStatus !== 'Verified')) {
+      throw new HttpsError('failed-precondition', 'This team is not currently active to accept members.');
+    }
+    if (pData.teamId && pData.teamId !== team.id) {
+      throw new HttpsError('already-exists', `You already belong to an active team (${pData.teamName ?? pData.teamId}).`);
+    }
+
+    const roster = Array.isArray(team.roster) ? [...team.roster] : [];
+    const rosterUids = Array.isArray(team.rosterUids) ? [...team.rosterUids] : [];
+    if (roster.length >= 15 && !rosterUids.includes(actorUid)) {
+      throw new HttpsError('failed-precondition', 'This team has reached its maximum squad size (15).');
+    }
+
+    if (!rosterUids.includes(actorUid)) {
+      roster.push({
+        uid: actorUid,
+        playerId: pData.playerId,
+        displayName: pData.displayName,
+        photoURL: pData.photoURL ?? null,
+        hometown: pData.hometown ?? '',
+        cricketRoles: pData.cricketRoles ?? [],
+        verificationStatus: pData.verificationStatus,
+        joinedAt: new Date().toISOString(),
+      });
+      rosterUids.push(actorUid);
+    }
+
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    tx.update(teamRef, { roster, rosterUids, updatedAt: now });
+    tx.update(playerRef, { teamId: team.id, teamName: team.name, updatedAt: now });
+    tx.update(userRef, { teamId: team.id, teamName: team.name, updatedAt: now });
+    tx.update(invRef, { status: 'Accepted', respondedAt: new Date().toISOString() });
+  });
+
+  await writeAuditLog({
+    actorUid,
+    actorEmail: request.auth.token.email,
+    action: accept ? 'TEAM_INVITATION_ACCEPTED' : 'TEAM_INVITATION_DECLINED',
+    targetId: invitationId,
+    details: {},
+  });
+
+  return { success: true };
+});
+
+export const submitTeamMembershipChangeRequest = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+  const actorUid = request.auth.uid;
+  const { type, teamId, playerId, targetTeamId, reason } = (request.data ?? {}) as {
+    type?: 'removal' | 'transfer';
+    teamId?: string;
+    playerId?: string;
+    targetTeamId?: string;
+    reason?: string;
+  };
+
+  if ((type !== 'removal' && type !== 'transfer') || !teamId || !playerId || !reason?.trim()) {
+    throw new HttpsError('invalid-argument', 'Valid type, teamId, playerId, and reason are required.');
+  }
+
+  const [teamSnap, playerSnap] = await Promise.all([
+    db.collection('teams').doc(teamId).get(),
+    db.collection('publicPlayers').doc(playerId).get(),
+  ]);
+  if (!teamSnap.exists || !playerSnap.exists) {
+    throw new HttpsError('not-found', 'Team or player not found.');
+  }
+  const team = teamSnap.data()!;
+  const player = playerSnap.data()!;
+
+  const isLeader = team.leaderUid === actorUid;
+  const isSelf = player.uid === actorUid;
+  if (!isLeader && !isSelf && !isCallerAdmin(request.auth.token)) {
+    throw new HttpsError('permission-denied', 'You cannot request membership changes for this player.');
+  }
+
+  let targetTeamName: string | null = null;
+  if (type === 'transfer') {
+    if (!targetTeamId || targetTeamId === teamId) {
+      throw new HttpsError('invalid-argument', 'Select a different valid target team for transfer.');
+    }
+    const targetSnap = await db.collection('teams').doc(targetTeamId).get();
+    if (!targetSnap.exists) throw new HttpsError('not-found', 'Target team not found.');
+    targetTeamName = targetSnap.data()!.name ?? targetTeamId;
+  }
+
+  const dupSnap = await db
+    .collection('teamMembershipRequests')
+    .where('playerId', '==', playerId)
+    .where('status', '==', 'pending')
+    .limit(1)
+    .get();
+  if (!dupSnap.empty) {
+    throw new HttpsError('already-exists', 'A membership change request is already pending Admin review.');
+  }
+
+  const reqRef = db.collection('teamMembershipRequests').doc();
+  await reqRef.set({
+    requestId: reqRef.id,
+    type,
+    teamId,
+    teamName: team.name ?? '',
+    targetTeamId: type === 'transfer' ? targetTeamId ?? null : null,
+    targetTeamName,
+    playerUid: player.uid,
+    playerId,
+    playerName: player.displayName ?? '',
+    requestedByUid: actorUid,
+    requestedByRole: isLeader ? 'team_leader' : 'player',
+    reason: reason.trim(),
+    status: 'pending',
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  return { success: true, requestId: reqRef.id };
+});
+
+export const adminReviewMembershipRequest = onCall(async (request) => {
+  const actorUid = assertAdmin(request.auth);
+  const { requestId, decision, note } = (request.data ?? {}) as {
+    requestId?: string;
+    decision?: 'approved' | 'rejected';
+    note?: string;
+  };
+  if (!requestId || (decision !== 'approved' && decision !== 'rejected')) {
+    throw new HttpsError('invalid-argument', 'requestId and decision are required.');
+  }
+
+  const reqRef = db.collection('teamMembershipRequests').doc(requestId);
+  let reqDataCopy: FirebaseFirestore.DocumentData | null = null;
+
+  await db.runTransaction(async (tx) => {
+    const reqSnap = await tx.get(reqRef);
+    if (!reqSnap.exists) throw new HttpsError('not-found', 'Request not found.');
+    const reqData = reqSnap.data()!;
+    reqDataCopy = reqData;
+
+    if (reqData.status !== 'pending') {
+      throw new HttpsError('failed-precondition', 'Request has already been reviewed.');
+    }
+
+    if (decision === 'rejected') {
+      tx.update(reqRef, {
+        status: 'rejected',
+        reviewerNote: typeof note === 'string' ? note.trim() : '',
+        reviewedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const oldTeamRef = db.collection('teams').doc(reqData.teamId as string);
+    const playerRef = db.collection('publicPlayers').doc(reqData.playerId as string);
+    const userRef = db.collection('users').doc(reqData.playerUid as string);
+    const [oldTeamSnap, playerSnap] = await Promise.all([tx.get(oldTeamRef), tx.get(playerRef)]);
+    if (!oldTeamSnap.exists || !playerSnap.exists) {
+      throw new HttpsError('not-found', 'Team or player no longer exists.');
+    }
+
+    const oldTeam = oldTeamSnap.data()!;
+    const pData = playerSnap.data()!;
+    const now = admin.firestore.FieldValue.serverTimestamp();
+
+    let targetTeamSnap: FirebaseFirestore.DocumentSnapshot | null = null;
+    if (reqData.type === 'transfer' && reqData.targetTeamId) {
+      const targetTeamRef = db.collection('teams').doc(reqData.targetTeamId as string);
+      targetTeamSnap = await tx.get(targetTeamRef);
+      if (!targetTeamSnap.exists) throw new HttpsError('not-found', 'Target team not found.');
+      const tData = targetTeamSnap.data()!;
+      if (tData.teamStatus === 'Suspended') {
+        throw new HttpsError('failed-precondition', 'Target team is suspended.');
+      }
+    }
+
+    const oldRoster = Array.isArray(oldTeam.roster)
+      ? oldTeam.roster.filter((m: { playerId: string }) => m.playerId !== reqData.playerId)
+      : [];
+    const oldUids = Array.isArray(oldTeam.rosterUids)
+      ? oldTeam.rosterUids.filter((u: string) => u !== reqData.playerUid)
+      : [];
+    tx.update(oldTeamRef, { roster: oldRoster, rosterUids: oldUids, updatedAt: now });
+
+    if (reqData.type === 'transfer' && targetTeamSnap?.exists) {
+      const tData = targetTeamSnap.data()!;
+      const nextRoster = Array.isArray(tData.roster) ? [...tData.roster] : [];
+      const nextUids = Array.isArray(tData.rosterUids) ? [...tData.rosterUids] : [];
+      if (!nextUids.includes(reqData.playerUid)) {
+        nextRoster.push({
+          uid: reqData.playerUid,
+          playerId: pData.playerId,
+          displayName: pData.displayName,
+          photoURL: pData.photoURL ?? null,
+          hometown: pData.hometown ?? '',
+          cricketRoles: pData.cricketRoles ?? [],
+          verificationStatus: pData.verificationStatus ?? 'not_verified',
+          joinedAt: new Date().toISOString(),
+        });
+        nextUids.push(reqData.playerUid);
+      }
+      tx.update(targetTeamSnap.ref, { roster: nextRoster, rosterUids: nextUids, updatedAt: now });
+      tx.update(playerRef, { teamId: targetTeamSnap.id, teamName: tData.name, updatedAt: now });
+      tx.update(userRef, { teamId: targetTeamSnap.id, teamName: tData.name, updatedAt: now });
+    } else {
+      tx.update(playerRef, { teamId: null, teamName: null, updatedAt: now });
+      tx.update(userRef, { teamId: null, teamName: null, updatedAt: now });
+    }
+
+    tx.update(reqRef, {
+      status: 'approved',
+      reviewerNote: typeof note === 'string' ? note.trim() : '',
+      reviewedAt: new Date().toISOString(),
+    });
+  });
+
+  if (reqDataCopy) {
+    const info = reqDataCopy as Record<string, unknown>;
+    await writeAuditLog({
+      actorUid,
+      actorEmail: request.auth?.token.email,
+      action: `ADMIN_MEMBERSHIP_${String(info.type ?? 'change').toUpperCase()}_${decision.toUpperCase()}`,
+      targetId: String(info.playerId ?? ''),
+      details: { teamId: info.teamId, targetTeamId: info.targetTeamId ?? null, note: note ?? '' },
+    });
+  }
+
+  return { success: true, decision };
 });

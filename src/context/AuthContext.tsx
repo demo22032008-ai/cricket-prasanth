@@ -24,6 +24,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -151,7 +152,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
       const snapshot = await getDoc(userRef);
 
       if (snapshot.exists()) {
-        return snapshot.data() as UserProfile;
+        const existing = snapshot.data() as UserProfile;
+        if (existing.playerId) {
+          const pubSnap = await getDoc(doc(db, 'publicPlayers', existing.playerId)).catch(() => null);
+          if (pubSnap && !pubSnap.exists()) {
+            await syncPublicPlayerProfile(existing);
+          }
+        }
+        return existing;
       }
 
       const newProfile: UserProfile = {
@@ -209,6 +217,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     return () => unsubscribe();
   }, [ensureUserDocument, loadTokenClaims]);
+
+  useEffect(() => {
+    if (!db || !user?.uid) return;
+    const unsubProfile = onSnapshot(doc(db, 'users', user.uid), (snap) => {
+      if (snap.exists()) {
+        setProfile(snap.data() as UserProfile);
+      }
+    });
+    return () => unsubProfile();
+  }, [user?.uid]);
 
   const login = useCallback(async (email: string, password: string) => {
     if (!auth) {

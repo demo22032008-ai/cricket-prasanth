@@ -1,4 +1,4 @@
-import { NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   FileText,
@@ -19,14 +19,13 @@ interface SidebarProps {
   onClose: () => void;
 }
 
-const mainNavItems = [
+const publicNavItems = [
   { label: 'Home', to: '/', icon: Home },
   { label: 'Search Players', to: '/players', icon: Users },
   { label: 'Teams', to: '/teams', icon: Trophy },
   { label: 'Tournaments', to: '/tournaments', icon: Trophy },
   { label: 'About', to: '/about', icon: Info },
   { label: 'Terms and Conditions', to: '/terms', icon: FileText },
-  { label: 'My Profile', to: '/profile', icon: User },
 ];
 
 export function Sidebar({ open, onClose }: SidebarProps) {
@@ -63,16 +62,29 @@ export function Sidebar({ open, onClose }: SidebarProps) {
           </button>
         </div>
 
-        <nav className="space-y-1">
-          {mainNavItems.map((item) => {
+        <nav aria-label="Primary navigation" className="space-y-1">
+          {publicNavItems.map((item) => {
             const Icon = item.icon;
             return (
-              <NavLink key={item.to} to={item.to} onClick={onClose} className={navLinkClass}>
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === '/'}
+                onClick={onClose}
+                className={navLinkClass}
+              >
                 <Icon className="h-4 w-4 shrink-0" />
                 <span>{item.label}</span>
               </NavLink>
             );
           })}
+
+          {user && (
+            <NavLink to="/profile" onClick={onClose} className={navLinkClass}>
+              <User className="h-4 w-4 shrink-0" />
+              <span>My Profile</span>
+            </NavLink>
+          )}
 
           {isTeamLeader && !isAdmin && (
             <NavLink to="/teams" onClick={onClose} className={navLinkClass}>
@@ -97,7 +109,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
         </nav>
       </div>
 
-      {user && (
+      {user ? (
         <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-3 dark:border-white/10 dark:bg-white/[0.03] backdrop-blur-md">
           <div className="flex items-center gap-3">
             <UserAvatar
@@ -121,6 +133,28 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             <LogOut className="h-3.5 w-3.5" />
             Sign Out
           </button>
+        </div>
+      ) : (
+        <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/90 p-3 dark:border-white/10 dark:bg-white/[0.03] backdrop-blur-md">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Sign in to create your player card, join teams, and apply to tournaments.
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <Link
+              to="/login"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 bg-white py-2 text-center text-xs font-semibold text-slate-700 transition hover:border-emerald-400/50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
+            >
+              Sign In
+            </Link>
+            <Link
+              to="/register"
+              onClick={onClose}
+              className="rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 py-2 text-center text-xs font-semibold text-white dark:text-slate-950"
+            >
+              Register
+            </Link>
+          </div>
         </div>
       )}
     </div>

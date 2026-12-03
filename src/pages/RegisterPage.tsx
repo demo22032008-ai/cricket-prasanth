@@ -2,8 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { AlertCircle, ArrowRight, Lock, Mail, User, UserPlus } from 'lucide-react';
-import { Navbar } from '@/components/layout/Navbar';
-import { Footer } from '@/components/layout/Footer';
+import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
@@ -81,11 +80,8 @@ export function RegisterPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-pitch-grid">
-      <Navbar />
-
-      <main className="flex flex-1 items-center justify-center px-4 py-12 sm:px-6">
-        <motion.div
+    <DashboardLayout contentClassName="mx-auto flex min-h-[calc(100vh-10rem)] max-w-md items-center justify-center py-6">
+      <motion.div
           initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4 }}
@@ -241,10 +237,7 @@ export function RegisterPage() {
               </Link>
             </p>
           </GlassCard>
-        </motion.div>
-      </main>
-
-      <Footer />
-    </div>
+      </motion.div>
+    </DashboardLayout>
   );
 }

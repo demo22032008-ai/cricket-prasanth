@@ -7,13 +7,17 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { useAuth } from '@/hooks/useAuth';
 import type { TeamLeaderRequest } from '@/types';
 
+const gameCategories = ['Cricket', 'Leather Ball Cricket', 'Tennis Ball Cricket', 'Box Cricket'];
+
 export function TeamLeaderRequestCard() {
   const { user, profile, isTeamLeader, isAdmin } = useAuth();
   const [existingRequest, setExistingRequest] = useState<TeamLeaderRequest | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [proposedTeamName, setProposedTeamName] = useState('');
   const [town, setTown] = useState('');
+  const [gameCategory, setGameCategory] = useState('Cricket');
   const [reason, setReason] = useState('');
+  const [rulesAccepted, setRulesAccepted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -22,7 +26,11 @@ export function TeamLeaderRequestCard() {
     if (!db || !user) return;
     const unsub = onSnapshot(doc(db, 'teamLeaderRequests', user.uid), (snap) => {
       if (snap.exists()) {
-        setExistingRequest(snap.data() as TeamLeaderRequest);
+        const data = snap.data() as TeamLeaderRequest;
+        setExistingRequest(data);
+        setProposedTeamName((prev) => prev || data.proposedTeamName || '');
+        setTown((prev) => prev || data.town || '');
+        if (data.gameCategory) setGameCategory(data.gameCategory);
       } else {
         setExistingRequest(null);
       }
@@ -35,12 +43,25 @@ export function TeamLeaderRequestCard() {
   }
 
   const isVerified = profile?.verificationStatus === 'verified';
+  const isPending = existingRequest?.status === 'pending';
+  const canApplyOrResubmit =
+    !existingRequest ||
+    existingRequest.status === 'rejected' ||
+    existingRequest.status === 'resubmission_required';
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!user || !profile || !db) return;
     if (!isVerified) {
       setError('Your profile must be Verified by an Admin before requesting Team Leader role.');
+      return;
+    }
+    if (isPending) {
+      setError('You already have a pending Team Leader request.');
+      return;
+    }
+    if (!rulesAccepted) {
+      setError('Please accept the team rules and Team Leader responsibilities.');
       return;
     }
 
@@ -55,7 +76,9 @@ export function TeamLeaderRequestCard() {
         email: profile.email || user.email || '',
         proposedTeamName: proposedTeamName.trim(),
         town: town.trim() || profile.hometown || '',
+        gameCategory,
         reason: reason.trim(),
+        rulesAccepted: true,
         status: 'pending',
         submittedAt: new Date().toISOString(),
       };
@@ -79,15 +102,15 @@ export function TeamLeaderRequestCard() {
           <Users className="h-5 w-5 text-teal-500" />
           <div>
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Team Leader Role
+              Apply to Become a Team Leader
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Verified players can apply to become a Team Leader and manage a team.
+              Verified players can apply to become a Team Leader and register a team.
             </p>
           </div>
         </div>
 
-        {existingRequest?.status === 'pending' && (
+        {isPending && (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-300">
             <Clock className="h-3.5 w-3.5" />
             Request Pending
@@ -105,10 +128,10 @@ export function TeamLeaderRequestCard() {
         </div>
       ) : (
         <>
-          {existingRequest?.status === 'pending' && (
+          {isPending && (
             <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
-              Your request for team <strong>{existingRequest.proposedTeamName}</strong> is under
-              review by Normal Admin.
+              Your request for <strong>{existingRequest?.proposedTeamName}</strong> (
+              {existingRequest?.gameCategory || 'Cricket'}) is awaiting Normal Admin approval.
             </div>
           )}
 
@@ -119,26 +142,35 @@ export function TeamLeaderRequestCard() {
             </div>
           )}
 
-          {(!existingRequest || existingRequest.status === 'rejected') && !showForm && (
+          {existingRequest?.status === 'resubmission_required' && (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+              Resubmission requested by Admin
+              {existingRequest.reviewerNote ? `: ${existingRequest.reviewerNote}` : '.'}
+            </div>
+          )}
+
+          {canApplyOrResubmit && !showForm && (
             <PrimaryButton
               type="button"
               size="sm"
               onClick={() => setShowForm(true)}
               leftIcon={<Shield className="h-3.5 w-3.5" />}
             >
-              Become a Team Leader
+              {existingRequest?.status === 'resubmission_required'
+                ? 'Update & Resubmit Request'
+                : 'Become a Team Leader'}
             </PrimaryButton>
           )}
 
           {showForm && (
             <form onSubmit={handleSubmit} className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 <input
                   type="text"
                   required
                   value={proposedTeamName}
                   onChange={(e) => setProposedTeamName(e.target.value)}
-                  placeholder="Proposed Team Name"
+                  placeholder="Requested Team Name"
                   className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/5"
                 />
                 <input
@@ -146,18 +178,42 @@ export function TeamLeaderRequestCard() {
                   required
                   value={town}
                   onChange={(e) => setTown(e.target.value)}
-                  placeholder="City / Town"
+                  placeholder="City / Location"
                   className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/5"
                 />
+                <select
+                  value={gameCategory}
+                  onChange={(e) => setGameCategory(e.target.value)}
+                  aria-label="Game or category"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-slate-900"
+                >
+                  {gameCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
               </div>
               <textarea
                 rows={2}
                 required
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="Why would you like to lead a team?"
+                placeholder="Reason for becoming a Team Leader..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/5"
               />
+              <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rulesAccepted}
+                  onChange={(e) => setRulesAccepted(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  I agree to the Cricket Community team rules, one-active-team policy, and roster
+                  verification responsibilities.
+                </span>
+              </label>
               <div className="flex gap-2">
                 <PrimaryButton type="submit" size="sm" loading={submitting}>
                   Submit Team Leader Request
@@ -192,4 +248,3 @@ export function TeamLeaderRequestCard() {
     </GlassCard>
   );
 }
-

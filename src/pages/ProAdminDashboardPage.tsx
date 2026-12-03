@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import { Link } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
 import {
+  addDoc,
   collection,
   doc,
   onSnapshot,
@@ -19,8 +20,11 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  IndianRupee,
   Lock,
   Plus,
+  QrCode,
+  RefreshCw,
   Shield,
   Trophy,
   Unlock,
@@ -36,15 +40,26 @@ import { GlassCard } from '@/components/ui/GlassCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { VerificationStatusBadge } from '@/components/ui/VerificationStatusBadge';
+import { PrivateUserInspectorModal } from '@/components/admin/PrivateUserInspectorModal';
+import {
+  PlayerActionButtons,
+  getAvailablePlayerActions,
+} from '@/components/admin/PlayerActionButtons';
 import {
   formatKolkataDateTime,
   fromKolkataInputValue,
   toKolkataInputValue,
 } from '@/utils/player';
+import {
+  getPaymentStatusDisplay,
+  resolvePaymentScreenshotUrl,
+} from '@/utils/payment';
 import type {
+  PublicPlayerProfile,
   Tournament,
   TournamentApplication,
   TournamentFormat,
+  TournamentPaymentRecord,
   TournamentStatus,
   UserProfile,
   UserRole,
@@ -65,12 +80,26 @@ const statuses: TournamentStatus[] = [
 export function ProAdminDashboardPage() {
   const { user } = useAuth();
   const bannerInputRef = useRef<HTMLInputElement>(null);
+  const qrInputRef = useRef<HTMLInputElement>(null);
 
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [applications, setApplications] = useState<TournamentApplication[]>([]);
+  const [tournamentPayments, setTournamentPayments] = useState<TournamentPaymentRecord[]>([]);
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [publicPlayersList, setPublicPlayersList] = useState<PublicPlayerProfile[]>([]);
   const [userSearch, setUserSearch] = useState('');
+  const [playerStatusFilter, setPlayerStatusFilter] = useState('all');
   const [roleUpdatingUid, setRoleUpdatingUid] = useState<string | null>(null);
+  const [inspectUid, setInspectUid] = useState<string | null>(null);
+  const [editingPlayer, setEditingPlayer] = useState<PublicPlayerProfile | null>(null);
+  const [editPlayerName, setEditPlayerName] = useState('');
+  const [editPlayerTown, setEditPlayerTown] = useState('');
+  const [playerReasonTarget, setPlayerReasonTarget] = useState<{
+    playerId: string;
+    displayName: string;
+    status: 'rejected' | 'resubmission_required';
+  } | null>(null);
+  const [playerReviewReason, setPlayerReviewReason] = useState('');
   const [selectedTournamentId, setSelectedTournamentId] = useState<string>('');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -80,6 +109,7 @@ export function ProAdminDashboardPage() {
   const [description, setDescription] = useState('');
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
   const [location, setLocation] = useState('');
+  const [gameCategory, setGameCategory] = useState('Cricket');
   const [format, setFormat] = useState<TournamentFormat>('Knockout');
   const [maxTeams, setMaxTeams] = useState(16);
   const [minPlayers, setMinPlayers] = useState(11);
@@ -94,15 +124,28 @@ export function ProAdminDashboardPage() {
   const [requireVerifiedTeam, setRequireVerifiedTeam] = useState(true);
   const [requireVerifiedPlayers, setRequireVerifiedPlayers] = useState(true);
   const [eligibilityNotes, setEligibilityNotes] = useState('');
+  const [registrationFeeInr, setRegistrationFeeInr] = useState<number>(0);
+  const [paymentQrUrl, setPaymentQrUrl] = useState<string | null>(null);
+  const [paymentInstructions, setPaymentInstructions] = useState('');
+  const [paymentDeadlineIst, setPaymentDeadlineIst] = useState('');
   const [status, setStatus] = useState<TournamentStatus>('Registration Open');
   const [isPublished, setIsPublished] = useState(true);
 
   const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [uploadingQr, setUploadingQr] = useState(false);
   const [saving, setSaving] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [reviewingApp, setReviewingApp] = useState<TournamentApplication | null>(null);
   const [decisionReason, setDecisionReason] = useState('');
   const [exceptionReason, setExceptionReason] = useState('');
+  const [inspectingPayment, setInspectingPayment] = useState<TournamentPaymentRecord | null>(null);
+  const [inspectingScreenshotUrl, setInspectingScreenshotUrl] = useState<string | null>(null);
+  const [loadingScreenshot, setLoadingScreenshot] = useState(false);
+  const [paymentReasonTarget, setPaymentReasonTarget] = useState<{
+    payment: TournamentPaymentRecord;
+    decision: 'rejected' | 'resubmission_required';
+  } | null>(null);
+  const [paymentReviewReason, setPaymentReviewReason] = useState('');
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -143,10 +186,32 @@ export function ProAdminDashboardPage() {
       }
     );
 
+    const unsubP = onSnapshot(
+      collection(db, 'publicPlayers'),
+      (snap) => {
+        setPublicPlayersList(snap.docs.map((d) => d.data() as PublicPlayerProfile));
+      },
+      (err) => {
+        setError(err.message || 'Failed to load players.');
+      }
+    );
+
+    const unsubPay = onSnapshot(
+      query(collection(db, 'tournamentPayments'), orderBy('submittedAt', 'desc')),
+      (snap) => {
+        setTournamentPayments(snap.docs.map((d) => d.data() as TournamentPaymentRecord));
+      },
+      (err) => {
+        setError(err.message || 'Failed to load tournament payments.');
+      }
+    );
+
     return () => {
       unsubT();
       unsubA();
       unsubU();
+      unsubP();
+      unsubPay();
     };
   }, [selectedTournamentId]);
 
@@ -179,6 +244,14 @@ export function ProAdminDashboardPage() {
     [applications, selectedTournamentId]
   );
 
+  const filteredPayments = useMemo(
+    () =>
+      selectedTournamentId
+        ? tournamentPayments.filter((p) => p.tournamentId === selectedTournamentId)
+        : tournamentPayments,
+    [tournamentPayments, selectedTournamentId]
+  );
+
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
     if (!q) return usersList;
@@ -190,6 +263,224 @@ export function ProAdminDashboardPage() {
         u.role?.toLowerCase().includes(q)
     );
   }, [usersList, userSearch]);
+
+  const mergedPlayers = useMemo(() => {
+    const map = new Map<string, PublicPlayerProfile>();
+    publicPlayersList.forEach((p) => map.set(p.playerId, p));
+    usersList.forEach((u) => {
+      if (u.playerId && !map.has(u.playerId)) {
+        map.set(u.playerId, {
+          uid: u.uid,
+          playerId: u.playerId,
+          username: u.username ?? '',
+          gameName: u.gameName ?? 'Cricket',
+          displayName: u.displayName || 'Player',
+          photoURL: u.photoURL ?? null,
+          hometown: u.hometown ?? '',
+          cricketRoles: u.cricketRoles ?? [],
+          battingStyle: u.battingStyle ?? '',
+          bowlingStyle: u.bowlingStyle ?? '',
+          isActive: u.isActive ?? true,
+          verificationStatus: u.verificationStatus ?? 'not_verified',
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [publicPlayersList, usersList]);
+
+  const filteredManagedPlayers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return mergedPlayers.filter((p) => {
+      const matchSearch =
+        !q ||
+        p.displayName.toLowerCase().includes(q) ||
+        p.playerId.toLowerCase().includes(q) ||
+        (p.hometown ?? '').toLowerCase().includes(q);
+      const matchStatus =
+        playerStatusFilter === 'all' ||
+        (playerStatusFilter === 'deactivated'
+          ? p.isActive === false
+          : p.verificationStatus === playerStatusFilter && p.isActive !== false);
+      return matchSearch && matchStatus;
+    });
+  }, [mergedPlayers, userSearch, playerStatusFilter]);
+
+  const handleVerifyPlayer = async (
+    playerId: string,
+    nextStatus: 'verified' | 'rejected' | 'resubmission_required' | 'not_verified',
+    reason = ''
+  ) => {
+    const targetPlayer = mergedPlayers.find((p) => p.playerId === playerId);
+    if (targetPlayer) {
+      const allowed = getAvailablePlayerActions(targetPlayer);
+      if (nextStatus === 'verified' && !allowed.showVerify) {
+        setError('This player cannot be verified in their current status.');
+        return;
+      }
+      if (nextStatus === 'rejected' && !allowed.showReject) {
+        setError('This player cannot be rejected in their current status.');
+        return;
+      }
+      if (nextStatus === 'resubmission_required' && !allowed.showResubmit) {
+        setError('Resubmission cannot be requested in the player’s current status.');
+        return;
+      }
+    }
+
+    setActionLoadingId(playerId);
+    setError(null);
+    setBanner(null);
+    try {
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'adminVerifyPlayer');
+          await fn({ playerId, status: nextStatus, reason });
+          setPlayerReasonTarget(null);
+          setPlayerReviewReason('');
+          setBanner(`Player ${playerId} marked as ${nextStatus.replace('_', ' ')}.`);
+          return;
+        } catch (fnErr) {
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          if (msg !== 'internal' && !msg.includes('unavailable') && !msg.includes('not-found')) {
+            throw fnErr;
+          }
+        }
+      }
+
+      if (!db) throw new Error('Firestore is not configured.');
+      await setDoc(
+        doc(db, 'publicPlayers', playerId),
+        {
+          ...(targetPlayer ?? { uid: '', playerId, displayName: 'Player' }),
+          verificationStatus: nextStatus,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      if (targetPlayer?.uid && !targetPlayer.uid.startsWith('manual_')) {
+        await updateDoc(doc(db, 'users', targetPlayer.uid), {
+          verificationStatus: nextStatus,
+          verificationNote: reason.trim(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      await addDoc(collection(db, 'auditLogs'), {
+        actorUid: user?.uid ?? 'pro_admin',
+        actorEmail: user?.email ?? '',
+        action: `PRO_ADMIN_PLAYER_${nextStatus.toUpperCase()}`,
+        targetId: playerId,
+        details: { reason: reason.trim() },
+        createdAt: serverTimestamp(),
+      });
+      setPlayerReasonTarget(null);
+      setPlayerReviewReason('');
+      setBanner(`Player ${playerId} marked as ${nextStatus.replace('_', ' ')}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update player verification.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleTogglePlayerActive = async (player: PublicPlayerProfile) => {
+    const nextActive = player.isActive === false;
+    setActionLoadingId(player.playerId);
+    setError(null);
+    setBanner(null);
+    try {
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'adminUpdatePlayerProfile');
+          await fn({ playerId: player.playerId, uid: player.uid, isActive: nextActive });
+          setBanner(
+            nextActive ? `Reactivated ${player.displayName}.` : `Deactivated ${player.displayName}.`
+          );
+          return;
+        } catch (fnErr) {
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          if (msg !== 'internal' && !msg.includes('unavailable') && !msg.includes('not-found')) {
+            throw fnErr;
+          }
+        }
+      }
+
+      if (!db) throw new Error('Firestore is not configured.');
+      await setDoc(
+        doc(db, 'publicPlayers', player.playerId),
+        { ...player, isActive: nextActive, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      if (player.uid && !player.uid.startsWith('manual_')) {
+        await updateDoc(doc(db, 'users', player.uid), {
+          isActive: nextActive,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      setBanner(
+        nextActive ? `Reactivated ${player.displayName}.` : `Deactivated ${player.displayName}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update player active state.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleSaveEditPlayer = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingPlayer) return;
+    if (editingPlayer.verificationStatus === 'verified') {
+      setError('Verified player details are locked and cannot be edited directly.');
+      return;
+    }
+    setActionLoadingId('edit-player');
+    setError(null);
+    try {
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'adminUpdatePlayerProfile');
+          await fn({
+            playerId: editingPlayer.playerId,
+            uid: editingPlayer.uid,
+            displayName: editPlayerName.trim(),
+            hometown: editPlayerTown.trim(),
+          });
+          setEditingPlayer(null);
+          setBanner(`Updated profile for ${editPlayerName.trim()}.`);
+          return;
+        } catch (fnErr) {
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          if (msg !== 'internal' && !msg.includes('unavailable') && !msg.includes('not-found')) {
+            throw fnErr;
+          }
+        }
+      }
+
+      if (!db) throw new Error('Firestore is not configured.');
+      await setDoc(
+        doc(db, 'publicPlayers', editingPlayer.playerId),
+        {
+          displayName: editPlayerName.trim(),
+          hometown: editPlayerTown.trim(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      if (editingPlayer.uid && !editingPlayer.uid.startsWith('manual_')) {
+        await updateDoc(doc(db, 'users', editingPlayer.uid), {
+          displayName: editPlayerName.trim(),
+          hometown: editPlayerTown.trim(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      setEditingPlayer(null);
+      setBanner(`Updated profile for ${editPlayerName.trim()}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update player.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
 
   const handleSetUserRole = async (
     targetUid: string,
@@ -246,6 +537,7 @@ export function ProAdminDashboardPage() {
     setDescription('');
     setBannerUrl(null);
     setLocation('');
+    setGameCategory('Cricket');
     setFormat('Knockout');
     setMaxTeams(16);
     setMinPlayers(11);
@@ -260,6 +552,10 @@ export function ProAdminDashboardPage() {
     setRequireVerifiedTeam(true);
     setRequireVerifiedPlayers(true);
     setEligibilityNotes('');
+    setRegistrationFeeInr(0);
+    setPaymentQrUrl(null);
+    setPaymentInstructions('');
+    setPaymentDeadlineIst('');
     setStatus('Registration Open');
     setIsPublished(true);
   };
@@ -270,6 +566,7 @@ export function ProAdminDashboardPage() {
     setDescription(t.description);
     setBannerUrl(t.bannerUrl ?? null);
     setLocation(t.location);
+    setGameCategory(t.gameCategory || 'Cricket');
     setFormat(t.format);
     setMaxTeams(t.maxTeams);
     setMinPlayers(t.minPlayers);
@@ -284,6 +581,10 @@ export function ProAdminDashboardPage() {
     setRequireVerifiedTeam(t.requireVerifiedTeam);
     setRequireVerifiedPlayers(t.requireVerifiedPlayers);
     setEligibilityNotes(t.eligibilityNotes ?? '');
+    setRegistrationFeeInr(t.registrationFeeInr ?? 0);
+    setPaymentQrUrl(t.paymentQrUrl ?? null);
+    setPaymentInstructions(t.paymentInstructions ?? '');
+    setPaymentDeadlineIst(t.paymentDeadlineAt ? toKolkataInputValue(t.paymentDeadlineAt) : '');
     setStatus(t.status);
     setIsPublished(t.isPublished);
     setShowForm(true);
@@ -305,6 +606,22 @@ export function ProAdminDashboardPage() {
     }
   };
 
+  const handleQrUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingQr(true);
+    setError(null);
+    try {
+      const res = await uploadProfileImageToCloudinary(file, 'cricpulse/tournament-qrs');
+      setPaymentQrUrl(res.secureUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'QR image upload failed.');
+    } finally {
+      setUploadingQr(false);
+      if (qrInputRef.current) qrInputRef.current.value = '';
+    }
+  };
+
   const handleSaveTournament = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -316,6 +633,7 @@ export function ProAdminDashboardPage() {
     const teamVerificationDeadline = fromKolkataInputValue(teamVerIst);
     const finalRosterDeadline = fromKolkataInputValue(finalRosterIst);
     const rosterLockAt = fromKolkataInputValue(rosterLockIst);
+    const paymentDeadlineAt = paymentDeadlineIst ? fromKolkataInputValue(paymentDeadlineIst) : '';
     const tournamentStartDate = `${startDate}T09:00:00+05:30`;
     const tournamentEndDate = `${endDate}T18:00:00+05:30`;
 
@@ -331,6 +649,7 @@ export function ProAdminDashboardPage() {
       description,
       bannerUrl,
       location,
+      gameCategory,
       format,
       maxTeams,
       minPlayers,
@@ -345,6 +664,10 @@ export function ProAdminDashboardPage() {
       requireVerifiedTeam,
       requireVerifiedPlayers,
       eligibilityNotes,
+      registrationFeeInr: Math.max(0, Number(registrationFeeInr) || 0),
+      paymentQrUrl,
+      paymentInstructions: paymentInstructions.trim(),
+      paymentDeadlineAt: paymentDeadlineAt || null,
       status,
       isPublished,
     };
@@ -492,6 +815,125 @@ export function ProAdminDashboardPage() {
     }
   };
 
+  const handleOpenPaymentScreenshot = async (payment: TournamentPaymentRecord) => {
+    setInspectingPayment(payment);
+    setInspectingScreenshotUrl(null);
+    setLoadingScreenshot(true);
+    try {
+      const resolved = await resolvePaymentScreenshotUrl(
+        payment.screenshotStoragePath,
+        payment.screenshotDataUrl
+      );
+      setInspectingScreenshotUrl(resolved);
+    } catch {
+      setInspectingScreenshotUrl(null);
+    } finally {
+      setLoadingScreenshot(false);
+    }
+  };
+
+  const handleReviewTournamentPayment = async (
+    payment: TournamentPaymentRecord,
+    decision: 'under_review' | 'approved' | 'rejected' | 'resubmission_required',
+    reason = ''
+  ) => {
+    setActionLoadingId(payment.paymentId);
+    setError(null);
+    setBanner(null);
+    try {
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'proAdminReviewTournamentPayment');
+          await fn({ paymentId: payment.paymentId, decision, reason });
+          setPaymentReasonTarget(null);
+          setPaymentReviewReason('');
+          setBanner(
+            `Tournament payment for ${payment.teamName} marked as ${decision.replace('_', ' ')}.`
+          );
+          return;
+        } catch (fnErr) {
+          const code = (fnErr as { code?: string })?.code ?? '';
+          const msg = fnErr instanceof Error ? fnErr.message : '';
+          if (
+            !code.includes('internal') &&
+            !code.includes('not-found') &&
+            !code.includes('unavailable') &&
+            msg !== 'internal'
+          ) {
+            throw fnErr;
+          }
+        }
+      }
+
+      if (!db) throw new Error('Firebase Firestore is not configured.');
+      const trimmedReason = reason.trim();
+      await updateDoc(doc(db, 'tournamentPayments', payment.paymentId), {
+        status: decision,
+        rejectionReason:
+          decision === 'rejected' || decision === 'resubmission_required' ? trimmedReason : '',
+        reviewedBy: user?.uid ?? 'pro_admin',
+        reviewedByName: user?.displayName ?? 'Pro Admin',
+        reviewedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const appId = `${payment.tournamentId}_${payment.teamId}`;
+      const existingApp = applications.find((a) => a.applicationId === appId);
+      if (existingApp) {
+        await updateDoc(doc(db, 'tournamentApplications', appId), {
+          paymentStatus: decision,
+          paymentId: payment.paymentId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await addDoc(collection(db, 'notifications'), {
+        uid: payment.leaderUid,
+        title:
+          decision === 'approved'
+            ? 'Tournament Payment Approved'
+            : decision === 'resubmission_required'
+              ? 'Tournament Payment Resubmission Required'
+              : decision === 'rejected'
+                ? 'Tournament Payment Rejected'
+                : 'Tournament Payment Under Review',
+        message:
+          decision === 'approved'
+            ? `Your ₹${payment.amount} payment (UTR: ${payment.transactionId}) for ${payment.tournamentName} has been approved.`
+            : trimmedReason ||
+              `Payment status for ${payment.tournamentName} updated to ${decision.replace('_', ' ')}.`,
+        accent: decision === 'approved' ? 'emerald' : 'blue',
+        read: false,
+        link: `/tournaments/${payment.tournamentId}`,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+
+      await addDoc(collection(db, 'auditLogs'), {
+        actorUid: user?.uid ?? 'pro_admin',
+        actorEmail: user?.email ?? '',
+        action: `PRO_ADMIN_TOURNAMENT_PAYMENT_${decision.toUpperCase()}`,
+        targetId: payment.paymentId,
+        details: {
+          tournamentId: payment.tournamentId,
+          teamId: payment.teamId,
+          transactionId: payment.transactionId,
+          reason: trimmedReason,
+        },
+        createdAt: serverTimestamp(),
+      });
+
+      setPaymentReasonTarget(null);
+      setPaymentReviewReason('');
+      setBanner(
+        `Tournament payment for ${payment.teamName} marked as ${decision.replace('_', ' ')}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to review tournament payment.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   return (
     <DashboardLayout>
       <div className="space-y-6">
@@ -524,36 +966,6 @@ export function ProAdminDashboardPage() {
             >
               {showForm ? 'Close Form' : 'Create Tournament'}
             </PrimaryButton>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-4 dark:border-white/10">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Quick Panel Switcher:
-            </span>
-            <Link
-              to="/pro-admin"
-              className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
-            >
-              Pro Admin Panel
-            </Link>
-            <Link
-              to="/admin"
-              className="rounded-xl border border-slate-200 bg-white/70 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-teal-400/50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
-            >
-              Community Admin Panel
-            </Link>
-            <Link
-              to="/teams"
-              className="rounded-xl border border-slate-200 bg-white/70 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-teal-400/50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
-            >
-              Teams &amp; Leader View
-            </Link>
-            <Link
-              to="/profile"
-              className="rounded-xl border border-slate-200 bg-white/70 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-teal-400/50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
-            >
-              My Profile
-            </Link>
           </div>
         </GlassCard>
 
@@ -621,7 +1033,7 @@ export function ProAdminDashboardPage() {
                 </PrimaryButton>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-4">
                 <input
                   type="text"
                   required
@@ -638,6 +1050,20 @@ export function ProAdminDashboardPage() {
                   placeholder="Location / Venue"
                   className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-white"
                 />
+                <select
+                  value={gameCategory}
+                  onChange={(e) => setGameCategory(e.target.value)}
+                  aria-label="Tournament game category"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-white/10 dark:bg-slate-900 dark:text-white"
+                >
+                  {['Cricket', 'Leather Ball Cricket', 'Tennis Ball Cricket', 'Box Cricket'].map(
+                    (cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    )
+                  )}
+                </select>
                 <select
                   value={format}
                   onChange={(e) => setFormat(e.target.value as TournamentFormat)}
@@ -764,6 +1190,108 @@ export function ProAdminDashboardPage() {
                   />
                   Require Verified Players
                 </label>
+              </div>
+
+              {/* Tournament Payment Details */}
+              <div className="space-y-4 rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.04] p-4 dark:border-emerald-400/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                      <QrCode className="h-4 w-4 text-emerald-500" />
+                      <span>Tournament Payment Details (Manual UPI QR)</span>
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Set fee &gt; 0 and upload this tournament&apos;s specific UPI QR code. Teams cannot submit payments if QR is missing.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">
+                      Tournament Registration Fee (INR)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={registrationFeeInr}
+                      onChange={(e) => setRegistrationFeeInr(Math.max(0, Number(e.target.value) || 0))}
+                      placeholder="0 for free"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-white/10 dark:bg-white/5"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">
+                      Payment Deadline (IST, optional)
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={paymentDeadlineIst}
+                      onChange={(e) => setPaymentDeadlineIst(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-white/10 dark:bg-white/5"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-[180px_1fr] sm:items-start">
+                  <div className="space-y-2">
+                    <input
+                      ref={qrInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleQrUpload}
+                      className="hidden"
+                    />
+                    <div className="flex h-40 w-40 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-emerald-400/40 bg-white dark:bg-slate-950/60">
+                      {paymentQrUrl ? (
+                        <img
+                          src={paymentQrUrl}
+                          alt="Tournament UPI QR"
+                          className="h-full w-full object-contain p-2"
+                        />
+                      ) : (
+                        <div className="px-3 text-center text-[11px] text-slate-400">
+                          No QR uploaded
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <PrimaryButton
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        loading={uploadingQr}
+                        onClick={() => qrInputRef.current?.click()}
+                        leftIcon={<QrCode className="h-3.5 w-3.5" />}
+                      >
+                        {paymentQrUrl ? 'Replace QR' : 'Upload QR'}
+                      </PrimaryButton>
+                      {paymentQrUrl && (
+                        <PrimaryButton
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setPaymentQrUrl(null)}
+                        >
+                          Remove
+                        </PrimaryButton>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">
+                      UPI Payment Instructions
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={paymentInstructions}
+                      onChange={(e) => setPaymentInstructions(e.target.value)}
+                      placeholder="e.g., Pay exact registration fee via GPay/PhonePe/Paytm UPI to the QR code. Enter the 12-digit UTR number and upload your payment confirmation screenshot."
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs dark:border-white/10 dark:bg-white/5"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -920,6 +1448,13 @@ export function ProAdminDashboardPage() {
                         <span className="rounded-full border border-blue-400/30 bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-blue-600 dark:text-blue-300">
                           {app.status}
                         </span>
+                        {app.paymentStatus && (
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${getPaymentStatusDisplay(app.paymentStatus).badgeClass}`}
+                          >
+                            Payment: {getPaymentStatusDisplay(app.paymentStatus).label}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         {app.tournamentName} • Leader: {app.leaderName} • {app.roster.length} players
@@ -951,6 +1486,143 @@ export function ProAdminDashboardPage() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </GlassCard>
+
+        {/* Tournament Payment Verification */}
+        <GlassCard className="p-6" glow="blue">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div>
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold text-slate-900 dark:text-white">
+                <IndianRupee className="h-5 w-5 text-blue-500" />
+                <span>Tournament Payment Verification</span>
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Verify UPI Transaction IDs / UTRs and private payment screenshots submitted by Team Leaders.
+              </p>
+            </div>
+            <span className="rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
+              Pending Review:{' '}
+              {
+                filteredPayments.filter(
+                  (p) => p.status === 'submitted' || p.status === 'under_review'
+                ).length
+              }
+            </span>
+          </div>
+
+          {filteredPayments.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+              No tournament payment submissions yet for this filter.
+            </p>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {filteredPayments.map((pay) => {
+                const badge = getPaymentStatusDisplay(pay.status);
+                const busy = actionLoadingId === pay.paymentId;
+                return (
+                  <div
+                    key={pay.paymentId}
+                    className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4 dark:border-white/10 dark:bg-white/[0.03] lg:flex-row lg:items-center"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">
+                          {pay.teamName}
+                        </p>
+                        <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:border-white/10 dark:bg-white/10 dark:text-slate-200">
+                          ₹{pay.amount} {pay.currency || 'INR'}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.badgeClass}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        Tournament: <span className="font-semibold">{pay.tournamentName}</span> • Leader:{' '}
+                        <span className="font-semibold">{pay.leaderName}</span>
+                        {pay.payerName ? ` • Payer: ${pay.payerName}` : ''}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        UTR / Transaction ID:{' '}
+                        <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                          {pay.transactionId}
+                        </span>{' '}
+                        • Submitted:{' '}
+                        {pay.submittedAt ? formatKolkataDateTime(pay.submittedAt as never) : '—'}
+                      </p>
+                      {pay.rejectionReason && (
+                        <p className="text-xs text-red-500">Note: {pay.rejectionReason}</p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <PrimaryButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleOpenPaymentScreenshot(pay)}
+                        leftIcon={<Eye className="h-3.5 w-3.5" />}
+                      >
+                        View Screenshot
+                      </PrimaryButton>
+                      {pay.status !== 'approved' && (
+                        <>
+                          {pay.status === 'submitted' && (
+                            <PrimaryButton
+                              size="sm"
+                              variant="ghost"
+                              loading={busy}
+                              onClick={() => handleReviewTournamentPayment(pay, 'under_review')}
+                            >
+                              Mark Under Review
+                            </PrimaryButton>
+                          )}
+                          <PrimaryButton
+                            size="sm"
+                            loading={busy}
+                            onClick={() => handleReviewTournamentPayment(pay, 'approved')}
+                            leftIcon={<Check className="h-3.5 w-3.5" />}
+                          >
+                            Approve Payment
+                          </PrimaryButton>
+                          <PrimaryButton
+                            size="sm"
+                            variant="secondary"
+                            loading={busy}
+                            onClick={() => {
+                              setPaymentReviewReason('');
+                              setPaymentReasonTarget({
+                                payment: pay,
+                                decision: 'resubmission_required',
+                              });
+                            }}
+                            leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                          >
+                            Request Resubmission
+                          </PrimaryButton>
+                          <PrimaryButton
+                            size="sm"
+                            variant="danger"
+                            loading={busy}
+                            onClick={() => {
+                              setPaymentReviewReason('');
+                              setPaymentReasonTarget({
+                                payment: pay,
+                                decision: 'rejected',
+                              });
+                            }}
+                            leftIcon={<X className="h-3.5 w-3.5" />}
+                          >
+                            Reject Payment
+                          </PrimaryButton>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </GlassCard>
@@ -1061,6 +1733,13 @@ export function ProAdminDashboardPage() {
                     >
                       Pro Admin
                     </PrimaryButton>
+                    <PrimaryButton
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setInspectUid(u.uid)}
+                    >
+                      View Details &amp; Aadhaar
+                    </PrimaryButton>
                   </div>
                 </div>
               );
@@ -1068,6 +1747,109 @@ export function ProAdminDashboardPage() {
             {filteredUsers.length === 0 && (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 No users match your search.
+              </p>
+            )}
+          </div>
+        </GlassCard>
+
+        {/* Status-Driven Player Verification & Account Management */}
+        <GlassCard className="p-6" glow="teal">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div>
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold text-slate-900 dark:text-white">
+                <Users className="h-5 w-5 text-teal-500" />
+                <span>Player Verification &amp; Status Management</span>
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Action buttons reflect each player’s current verification and active status.
+              </p>
+            </div>
+            <select
+              value={playerStatusFilter}
+              onChange={(e) => setPlayerStatusFilter(e.target.value)}
+              aria-label="Filter players by status"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs dark:border-white/10 dark:bg-slate-900"
+            >
+              <option value="all">All Statuses</option>
+              <option value="pending">Pending</option>
+              <option value="verified">Verified</option>
+              <option value="resubmission_required">Resubmission Required</option>
+              <option value="rejected">Rejected</option>
+              <option value="not_verified">Incomplete</option>
+              <option value="deactivated">Deactivated</option>
+            </select>
+          </div>
+
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[680px] text-left text-xs">
+              <thead className="border-b border-slate-200 text-slate-500 dark:border-white/10">
+                <tr>
+                  <th className="py-2 pr-3">Player</th>
+                  <th className="py-2 pr-3">Team</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/70 dark:divide-white/10">
+                {filteredManagedPlayers.map((p) => (
+                  <tr key={p.playerId}>
+                    <td className="py-3 pr-3 flex items-center gap-2.5">
+                      <UserAvatar name={p.displayName} src={p.photoURL} size="sm" />
+                      <div>
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          {p.displayName}
+                        </p>
+                        <p className="font-mono text-[10px] text-slate-400">{p.playerId}</p>
+                      </div>
+                    </td>
+                    <td className="py-3 pr-3">{p.teamName || '—'}</td>
+                    <td className="py-3 pr-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <VerificationStatusBadge status={p.verificationStatus} />
+                        {p.isActive === false && (
+                          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
+                            Deactivated
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-3">
+                      <PlayerActionButtons
+                        player={p}
+                        actionLoadingId={actionLoadingId}
+                        onVerify={(pid) => handleVerifyPlayer(pid, 'verified')}
+                        onRequestResubmission={(target) => {
+                          setPlayerReviewReason('');
+                          setPlayerReasonTarget({
+                            playerId: target.playerId,
+                            displayName: target.displayName,
+                            status: 'resubmission_required',
+                          });
+                        }}
+                        onReject={(target) => {
+                          setPlayerReviewReason('');
+                          setPlayerReasonTarget({
+                            playerId: target.playerId,
+                            displayName: target.displayName,
+                            status: 'rejected',
+                          });
+                        }}
+                        onEdit={(target) => {
+                          setEditingPlayer(target);
+                          setEditPlayerName(target.displayName);
+                          setEditPlayerTown(target.hometown ?? '');
+                        }}
+                        onToggleActive={handleTogglePlayerActive}
+                        onViewDetails={(targetUid) => setInspectUid(targetUid)}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {filteredManagedPlayers.length === 0 && (
+              <p className="py-6 text-center text-xs text-slate-500">
+                No players match this filter.
               </p>
             )}
           </div>
@@ -1099,7 +1881,7 @@ export function ProAdminDashboardPage() {
               {reviewingApp.roster.map((m) => (
                 <div
                   key={m.playerId}
-                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.03]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.03]"
                 >
                   <div className="flex items-center gap-2">
                     <UserAvatar name={m.displayName} src={m.photoURL} size="sm" />
@@ -1108,9 +1890,20 @@ export function ProAdminDashboardPage() {
                     </span>
                     <span className="font-mono text-[10px] text-slate-400">{m.playerId}</span>
                   </div>
-                  <VerificationStatusBadge
-                    status={m.verificationStatus ?? 'not_verified'}
-                  />
+                  <div className="flex items-center gap-2">
+                    <VerificationStatusBadge
+                      status={m.verificationStatus ?? 'not_verified'}
+                    />
+                    {!m.uid.startsWith('manual_') && (
+                      <PrimaryButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setInspectUid(m.uid)}
+                      >
+                        Full Details &amp; Aadhaar
+                      </PrimaryButton>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1165,6 +1958,233 @@ export function ProAdminDashboardPage() {
               </PrimaryButton>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Pre-Verification Edit Player Modal */}
+      {editingPlayer && editingPlayer.verificationStatus !== 'verified' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setEditingPlayer(null)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={handleSaveEditPlayer}
+            className="relative z-10 w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Edit Player ({editingPlayer.playerId})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingPlayer(null)}
+                className="rounded-lg p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              value={editPlayerName}
+              onChange={(e) => setEditPlayerName(e.target.value)}
+              placeholder="Display Name"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+            />
+            <input
+              type="text"
+              value={editPlayerTown}
+              onChange={(e) => setEditPlayerTown(e.target.value)}
+              placeholder="Hometown"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+            />
+            <div className="flex justify-end gap-2">
+              <PrimaryButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setEditingPlayer(null)}
+              >
+                Cancel
+              </PrimaryButton>
+              <PrimaryButton type="submit" size="sm" loading={actionLoadingId === 'edit-player'}>
+                Save Changes
+              </PrimaryButton>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Player Reject / Resubmission Reason Modal */}
+      {playerReasonTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setPlayerReasonTarget(null)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleVerifyPlayer(
+                playerReasonTarget.playerId,
+                playerReasonTarget.status,
+                playerReviewReason
+              );
+            }}
+            className="relative z-10 w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {playerReasonTarget.status === 'rejected'
+                  ? `Reject ${playerReasonTarget.displayName}`
+                  : `Request Resubmission — ${playerReasonTarget.displayName}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPlayerReasonTarget(null)}
+                className="rounded-lg p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              required
+              value={playerReviewReason}
+              onChange={(e) => setPlayerReviewReason(e.target.value)}
+              placeholder="Explain the verification decision or required information..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+            />
+            <div className="flex justify-end gap-2">
+              <PrimaryButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setPlayerReasonTarget(null)}
+              >
+                Cancel
+              </PrimaryButton>
+              <PrimaryButton
+                type="submit"
+                size="sm"
+                variant={playerReasonTarget.status === 'rejected' ? 'danger' : 'primary'}
+                loading={actionLoadingId === playerReasonTarget.playerId}
+              >
+                {playerReasonTarget.status === 'rejected' ? 'Confirm Reject' : 'Request Resubmission'}
+              </PrimaryButton>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <PrivateUserInspectorModal targetUid={inspectUid} onClose={() => setInspectUid(null)} />
+
+      {/* Tournament Payment Screenshot Preview Modal */}
+      {inspectingPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setInspectingPayment(null)}
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+          />
+          <div className="relative z-10 w-full max-w-xl space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Payment Screenshot — {inspectingPayment.teamName}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  UTR: <span className="font-mono font-semibold">{inspectingPayment.transactionId}</span> • ₹{inspectingPayment.amount}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingPayment(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex min-h-[240px] items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 dark:border-white/10 dark:bg-slate-950">
+              {loadingScreenshot ? (
+                <p className="text-xs text-slate-500">Loading private payment screenshot...</p>
+              ) : inspectingScreenshotUrl ? (
+                <img
+                  src={inspectingScreenshotUrl}
+                  alt="Tournament payment screenshot"
+                  className="max-h-[420px] w-auto object-contain"
+                />
+              ) : (
+                <p className="text-xs text-red-500">
+                  Payment screenshot is unavailable or failed to load.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tournament Payment Reject / Resubmission Modal */}
+      {paymentReasonTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setPaymentReasonTarget(null)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleReviewTournamentPayment(
+                paymentReasonTarget.payment,
+                paymentReasonTarget.decision,
+                paymentReviewReason
+              );
+            }}
+            className="relative z-10 w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {paymentReasonTarget.decision === 'rejected'
+                  ? `Reject Payment — ${paymentReasonTarget.payment.teamName}`
+                  : `Request Payment Resubmission — ${paymentReasonTarget.payment.teamName}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPaymentReasonTarget(null)}
+                className="rounded-lg p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              required
+              value={paymentReviewReason}
+              onChange={(e) => setPaymentReviewReason(e.target.value)}
+              placeholder="Explain why the payment was rejected or needs resubmission (e.g., unclear screenshot, mismatched UTR/amount)..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+            />
+            <div className="flex justify-end gap-2">
+              <PrimaryButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setPaymentReasonTarget(null)}
+              >
+                Cancel
+              </PrimaryButton>
+              <PrimaryButton
+                type="submit"
+                size="sm"
+                variant={paymentReasonTarget.decision === 'rejected' ? 'danger' : 'primary'}
+                loading={actionLoadingId === paymentReasonTarget.payment.paymentId}
+              >
+                {paymentReasonTarget.decision === 'rejected'
+                  ? 'Confirm Reject'
+                  : 'Request Resubmission'}
+              </PrimaryButton>
+            </div>
+          </form>
         </div>
       )}
     </DashboardLayout>

@@ -25,6 +25,9 @@ const PublicPlayerPage = lazy(() =>
 const TeamManagementPage = lazy(() =>
   import('@/pages/TeamManagementPage').then((m) => ({ default: m.TeamManagementPage }))
 );
+const PublicTeamPage = lazy(() =>
+  import('@/pages/PublicTeamPage').then((m) => ({ default: m.PublicTeamPage }))
+);
 const TournamentsPage = lazy(() =>
   import('@/pages/TournamentsPage').then((m) => ({ default: m.TournamentsPage }))
 );
@@ -71,6 +74,7 @@ export function App() {
               <Route path="/players" element={<PlayersPage />} />
               <Route path="/player/:playerId" element={<PublicPlayerPage />} />
               <Route path="/teams" element={<TeamManagementPage />} />
+              <Route path="/team/:teamId" element={<PublicTeamPage />} />
               <Route path="/tournaments" element={<TournamentsPage />} />
               <Route path="/tournaments/:tournamentId" element={<TournamentDetailPage />} />
               <Route path="/about" element={<AboutPage />} />

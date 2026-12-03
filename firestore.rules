@@ -84,9 +84,12 @@ service cloud.firestore {
             'aadhaarStatus',
             'aadhaarLast4',
             'aadhaarPrivateNote',
+            'verificationStatus',
             'updatedAt'
           ])
-          && request.resource.data.aadhaarStatus in ['pending', 'not_submitted'])
+          && request.resource.data.aadhaarStatus in ['pending', 'not_submitted']
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['verificationStatus'])
+            || (resource.data.verificationStatus != 'verified' && request.resource.data.verificationStatus == 'pending')))
           // Self-service account deactivation / anonymization during Delete Account
           || (request.resource.data.isActive == false
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -158,9 +161,108 @@ service cloud.firestore {
 
     match /teams/{teamId} {
       allow read: if true;
-      allow create: if isAdmin() || (isTeamLeader() && request.resource.data.leaderUid == request.auth.uid);
-      allow update: if isAdmin() || (isTeamLeader() && resource.data.leaderUid == request.auth.uid);
+      allow create: if isAdmin() || (
+        isTeamLeader()
+        && request.resource.data.leaderUid == request.auth.uid
+        && request.resource.data.paymentStatus == 'not_paid'
+        && request.resource.data.teamStatus == 'Payment Pending'
+        && request.resource.data.verificationStatus == 'not_verified'
+      );
+      allow update: if isAdmin() || (
+        isTeamLeader()
+        && resource.data.leaderUid == request.auth.uid
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'paymentAmount',
+          'paymentCurrency',
+          'paymentReference',
+          'paidAt',
+          'verifiedBy',
+          'leaderUid',
+          'roster',
+          'rosterUids'
+        ])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['paymentStatus'])
+          || (resource.data.paymentStatus in ['not_paid', 'rejected', 'resubmission_required']
+            && request.resource.data.paymentStatus == 'submitted'))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['verificationStatus'])
+          || request.resource.data.verificationStatus in ['pending', 'not_verified'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['teamStatus'])
+          || request.resource.data.teamStatus in ['Payment Pending', 'Active', 'Verification Pending'])
+      );
       allow delete: if isAdmin();
+    }
+
+    match /teamPayments/{paymentId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
+      allow create: if isAdmin() || (
+        isTeamLeader()
+        && request.resource.data.leaderUid == request.auth.uid
+        && request.resource.data.status == 'submitted'
+      );
+      allow update: if isAdmin() || (
+        isTeamLeader()
+        && resource.data.leaderUid == request.auth.uid
+        && resource.data.status in ['rejected', 'resubmission_required']
+        && request.resource.data.status == 'submitted'
+      );
+      allow delete: if false;
+    }
+
+    match /tournamentPayments/{paymentId} {
+      allow read: if isProAdmin() || isAdmin()
+        || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
+      allow create: if isProAdmin() || (
+        isTeamLeader()
+        && request.resource.data.leaderUid == request.auth.uid
+        && request.resource.data.status == 'submitted'
+      );
+      allow update: if isProAdmin() || (
+        isTeamLeader()
+        && resource.data.leaderUid == request.auth.uid
+        && resource.data.status in ['rejected', 'resubmission_required']
+        && request.resource.data.status == 'submitted'
+      );
+      allow delete: if false;
+    }
+
+    match /usedTransactionIds/{txKey} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.submittedByUid == request.auth.uid
+        && !exists(/databases/$(database)/documents/usedTransactionIds/$(txKey));
+      allow update, delete: if false;
+    }
+
+    match /teamInvitations/{invitationId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && (resource.data.leaderUid == request.auth.uid || resource.data.playerUid == request.auth.uid));
+      allow create: if isAdmin() || (
+        isTeamLeader()
+        && request.resource.data.leaderUid == request.auth.uid
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.playerUid != request.auth.uid
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() && (
+          (resource.data.leaderUid == request.auth.uid
+            && resource.data.status == 'Pending'
+            && request.resource.data.status == 'Cancelled')
+          || (resource.data.playerUid == request.auth.uid
+            && resource.data.status == 'Pending'
+            && request.resource.data.status == 'Declined')
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /teamMembershipRequests/{requestId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && (resource.data.playerUid == request.auth.uid || resource.data.requestedByUid == request.auth.uid));
+      allow create: if isSignedIn()
+        && request.resource.data.requestedByUid == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow update: if isAdmin();
+      allow delete: if false;
     }
 
     match /teamLeaderRequests/{requestId} {
