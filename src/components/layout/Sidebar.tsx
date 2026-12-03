@@ -21,12 +21,12 @@ interface SidebarProps {
 
 const mainNavItems = [
   { label: 'Home', to: '/', icon: Home },
-  { label: 'Players', to: '/players', icon: Users },
+  { label: 'Search Players', to: '/players', icon: Users },
   { label: 'Teams', to: '/teams', icon: Trophy },
   { label: 'Tournaments', to: '/tournaments', icon: Trophy },
   { label: 'About', to: '/about', icon: Info },
   { label: 'Terms and Conditions', to: '/terms', icon: FileText },
-  { label: 'Profile', to: '/profile', icon: User },
+  { label: 'My Profile', to: '/profile', icon: User },
 ];
 
 export function Sidebar({ open, onClose }: SidebarProps) {

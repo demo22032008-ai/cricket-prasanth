@@ -9,7 +9,11 @@ import {
 } from 'react';
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
   onIdTokenChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -17,6 +21,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
+  deleteDoc,
   doc,
   getDoc,
   serverTimestamp,
@@ -24,7 +29,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from '@/config/firebase';
-import { generatePlayerId } from '@/utils/player';
+import { calculateAge, generatePlayerId } from '@/utils/player';
 import type {
   AuthContextValue,
   EditableProfileFields,
@@ -43,12 +48,18 @@ function toPublicPlayerPayload(profile: UserProfile): PublicPlayerProfile {
   return {
     uid: profile.uid,
     playerId: profile.playerId,
+    username: profile.username ?? '',
+    gameName: profile.gameName ?? 'Cricket',
     displayName: profile.displayName,
     photoURL: profile.photoURL ?? null,
+    age: calculateAge(profile.dateOfBirth),
     hometown: profile.hometown ?? '',
     cricketRoles: profile.cricketRoles ?? [],
     battingStyle: profile.battingStyle ?? '',
     bowlingStyle: profile.bowlingStyle ?? '',
+    matchesPlayed: profile.matchesPlayed ?? 0,
+    totalRuns: profile.totalRuns ?? 0,
+    totalWickets: profile.totalWickets ?? 0,
     verificationStatus: profile.verificationStatus,
     isActive: profile.isActive ?? true,
     updatedAt: serverTimestamp(),
@@ -274,6 +285,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (!user) {
         throw new Error('You must be signed in to update your profile.');
       }
+      if (profile?.verificationStatus === 'verified') {
+        throw new Error(
+          'Your profile is verified and locked. Please submit a correction request to an Admin.'
+        );
+      }
 
       const sanitizedUpdates: EditableProfileFields & { updatedAt: unknown } = {
         updatedAt: serverTimestamp(),
@@ -281,6 +297,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       if (typeof updates.displayName === 'string') {
         sanitizedUpdates.displayName = updates.displayName.trim();
+      }
+      if (typeof updates.username === 'string') {
+        sanitizedUpdates.username = updates.username.trim();
+      }
+      if (typeof updates.gameName === 'string') {
+        sanitizedUpdates.gameName = updates.gameName.trim();
       }
       if (updates.photoURL !== undefined) {
         sanitizedUpdates.photoURL = updates.photoURL;
@@ -334,6 +356,59 @@ export function AuthProvider({ children }: AuthProviderProps) {
     [profile, syncPublicPlayerProfile, user]
   );
 
+  const deleteAccount = useCallback(
+    async (password?: string) => {
+      if (!auth?.currentUser) {
+        throw new Error('You must be signed in to delete your account.');
+      }
+      const currentUser = auth.currentUser;
+      const usesPassword = currentUser.providerData.some((p) => p.providerId === 'password');
+
+      if (usesPassword) {
+        if (!password || !currentUser.email) {
+          throw new Error('Please enter your password to confirm account deletion.');
+        }
+        const cred = EmailAuthProvider.credential(currentUser.email, password);
+        await reauthenticateWithCredential(currentUser, cred);
+      } else if (googleProvider) {
+        await reauthenticateWithPopup(currentUser, googleProvider);
+      }
+
+      if (db) {
+        await deleteDoc(doc(db, 'privateAadhaarVerifications', currentUser.uid)).catch(() => {});
+
+        await updateDoc(doc(db, 'users', currentUser.uid), {
+          displayName: 'Deleted User',
+          username: '',
+          email: '',
+          phoneNumber: '',
+          photoURL: null,
+          photoPublicId: null,
+          dateOfBirth: '',
+          hometown: '',
+          nationality: '',
+          isActive: false,
+          deletedAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+
+        if (profile?.playerId) {
+          await updateDoc(doc(db, 'publicPlayers', profile.playerId), {
+            displayName: 'Deleted User',
+            photoURL: null,
+            isActive: false,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+
+      await deleteUser(currentUser);
+      setProfile(null);
+      setUser(null);
+    },
+    [profile]
+  );
+
   const effectiveProAdmin = isProAdmin || profile?.role === 'pro_admin';
   const effectiveAdmin =
     isAdmin || effectiveProAdmin || profile?.role === 'admin';
@@ -372,6 +447,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       register,
       logout,
       updateUserProfile,
+      deleteAccount,
     }),
     [
       user,
@@ -389,6 +465,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       register,
       logout,
       updateUserProfile,
+      deleteAccount,
     ]
   );
 

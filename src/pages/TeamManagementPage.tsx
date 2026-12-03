@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   AlertCircle,
   Camera,
@@ -27,7 +27,8 @@ import { useAuth } from '@/hooks/useAuth';
 import type { CricketTeam, PublicPlayerProfile, Tournament } from '@/types';
 
 export function TeamManagementPage() {
-  const { user, isTeamLeader } = useAuth();
+  const { user, profile, isTeamLeader, isProAdmin } = useAuth();
+  const canLeadTeam = isTeamLeader || isProAdmin;
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   const [teams, setTeams] = useState<CricketTeam[]>([]);
@@ -109,22 +110,87 @@ export function TeamManagementPage() {
     }
   };
 
+  const handleCreateTeam = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile || !db || !canLeadTeam) return;
+    setActionId('create-team');
+    setError(null);
+    setBanner(null);
+
+    try {
+      const teamId = `TEAM-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      const leaderMember = {
+        uid: user.uid,
+        playerId: profile.playerId,
+        displayName: profile.displayName || user.displayName || 'Team Leader',
+        photoURL: profile.photoURL ?? null,
+        hometown: profile.hometown ?? '',
+        cricketRoles: profile.cricketRoles ?? [],
+        verificationStatus: profile.verificationStatus,
+        joinedAt: new Date().toISOString(),
+      };
+
+      await setDoc(doc(db, 'teams', teamId), {
+        id: teamId,
+        name: name.trim(),
+        town: town.trim(),
+        description: description.trim(),
+        logoURL: logoURL ?? null,
+        leaderUid: user.uid,
+        leaderPlayerId: profile.playerId,
+        leaderName: profile.displayName || user.displayName || 'Team Leader',
+        roster: [leaderMember],
+        rosterUids: [user.uid],
+        verificationStatus: 'not_verified',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setBanner('Team created! You can now add verified players to your squad.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create team.');
+    } finally {
+      setActionId(null);
+    }
+  };
+
   const handleSaveTeam = async (e: FormEvent, submitForVerification = false) => {
     e.preventDefault();
-    if (!functions || !myAssignedTeam) return;
+    if (!myAssignedTeam) return;
     setActionId(submitForVerification ? 'submit-verify' : 'save-team');
     setError(null);
     setBanner(null);
 
     try {
-      const fn = httpsCallable(functions, 'leaderUpdateTeam');
-      await fn({
-        teamId: myAssignedTeam.id,
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'leaderUpdateTeam');
+          await fn({
+            teamId: myAssignedTeam.id,
+            name: name.trim(),
+            town: town.trim(),
+            description: description.trim(),
+            logoURL,
+            submitForVerification,
+          });
+          setBanner(
+            submitForVerification
+              ? 'Team submitted for Community Admin verification!'
+              : 'Team details updated.'
+          );
+          return;
+        } catch {
+          // Fall back to direct Firestore update when Cloud Functions are not deployed
+        }
+      }
+
+      if (!db) throw new Error('Firestore is not configured.');
+      await updateDoc(doc(db, 'teams', myAssignedTeam.id), {
         name: name.trim(),
         town: town.trim(),
         description: description.trim(),
-        logoURL,
-        submitForVerification,
+        logoURL: logoURL ?? null,
+        ...(submitForVerification ? { verificationStatus: 'pending' } : {}),
+        updatedAt: serverTimestamp(),
       });
       setBanner(
         submitForVerification
@@ -139,14 +205,60 @@ export function TeamManagementPage() {
   };
 
   const handleRosterAction = async (playerId: string, action: 'add' | 'remove') => {
-    if (!functions || !myAssignedTeam) return;
+    if (!myAssignedTeam) return;
+
+    const targetPlayer = players.find((p) => p.playerId === playerId);
+    if (action === 'add' && targetPlayer?.verificationStatus !== 'verified') {
+      setError('Player verification is required before joining a team.');
+      return;
+    }
+
     setActionId(playerId);
     setError(null);
     setBanner(null);
 
     try {
-      const fn = httpsCallable(functions, 'manageTeamRoster');
-      await fn({ teamId: myAssignedTeam.id, playerId, action });
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'manageTeamRoster');
+          await fn({ teamId: myAssignedTeam.id, playerId, action });
+          setBanner(action === 'add' ? 'Player added to squad.' : 'Player removed from squad.');
+          return;
+        } catch {
+          // Fall back to direct Firestore update when Cloud Functions are not deployed
+        }
+      }
+
+      if (!db) throw new Error('Firestore is not configured.');
+      const currentRoster = myAssignedTeam.roster ?? [];
+      let nextRoster = currentRoster;
+
+      if (action === 'add' && targetPlayer) {
+        if (!currentRoster.some((m) => m.playerId === playerId)) {
+          nextRoster = [
+            ...currentRoster,
+            {
+              uid: targetPlayer.uid,
+              playerId: targetPlayer.playerId,
+              displayName: targetPlayer.displayName,
+              photoURL: targetPlayer.photoURL ?? null,
+              hometown: targetPlayer.hometown ?? '',
+              cricketRoles: targetPlayer.cricketRoles ?? [],
+              isAdminCreated: targetPlayer.isAdminCreated,
+              verificationStatus: targetPlayer.verificationStatus,
+              joinedAt: new Date().toISOString(),
+            },
+          ];
+        }
+      } else if (action === 'remove') {
+        nextRoster = currentRoster.filter((m) => m.playerId !== playerId);
+      }
+
+      await updateDoc(doc(db, 'teams', myAssignedTeam.id), {
+        roster: nextRoster,
+        rosterUids: nextRoster.map((m) => m.uid),
+        updatedAt: serverTimestamp(),
+      });
       setBanner(action === 'add' ? 'Player added to squad.' : 'Player removed from squad.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update squad.');
@@ -182,7 +294,7 @@ export function TeamManagementPage() {
         )}
 
         {/* Team Leader Panel */}
-        {isTeamLeader && (
+        {canLeadTeam && (
           <GlassCard className="p-6 space-y-5" glow="emerald">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4 dark:border-white/10">
               <div className="flex items-center gap-2">
@@ -197,10 +309,59 @@ export function TeamManagementPage() {
             </div>
 
             {!myAssignedTeam ? (
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                No team has been assigned to you yet. Ask a Community Admin to assign you as Team
-                Leader of a team.
-              </p>
+              <form onSubmit={handleCreateTeam} className="space-y-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Create your team below. Only verified players can be added to your team.
+                </p>
+                <div className="flex flex-wrap items-center gap-4">
+                  <UserAvatar name={name || 'Team'} src={logoURL} size="lg" />
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoUpload}
+                    className="hidden"
+                  />
+                  <PrimaryButton
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={uploadingLogo}
+                    onClick={() => logoInputRef.current?.click()}
+                    leftIcon={<Camera className="h-3.5 w-3.5" />}
+                  >
+                    Upload Team Logo
+                  </PrimaryButton>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Team Name"
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={town}
+                    onChange={(e) => setTown(e.target.value)}
+                    placeholder="Town / Location"
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Team description..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+                />
+                <PrimaryButton type="submit" size="sm" loading={actionId === 'create-team'}>
+                  Create Team
+                </PrimaryButton>
+              </form>
             ) : (
               <>
                 <form onSubmit={(e) => handleSaveTeam(e, false)} className="space-y-4">
@@ -324,20 +485,29 @@ export function TeamManagementPage() {
                     <div className="mt-2 max-h-60 space-y-2 overflow-y-auto">
                       {searchablePlayers.map((p) => {
                         const inTeam = myAssignedTeam.rosterUids?.includes(p.uid);
+                        const isPlayerVerified = p.verificationStatus === 'verified';
                         return (
                           <div
                             key={p.playerId}
-                            className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.02]"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.02]"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <UserAvatar name={p.displayName} src={p.photoURL} size="sm" />
                               <div className="min-w-0">
-                                <p className="truncate font-semibold text-slate-900 dark:text-white">
-                                  {p.displayName}
-                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate font-semibold text-slate-900 dark:text-white">
+                                    {p.displayName}
+                                  </p>
+                                  <VerificationStatusBadge status={p.verificationStatus} />
+                                </div>
                                 <p className="font-mono text-[10px] text-slate-400">
                                   {p.playerId}
                                 </p>
+                                {!inTeam && !isPlayerVerified && (
+                                  <p className="mt-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
+                                    Player verification is required before joining a team.
+                                  </p>
+                                )}
                               </div>
                             </div>
                             {inTeam ? (
@@ -348,6 +518,7 @@ export function TeamManagementPage() {
                               <PrimaryButton
                                 size="sm"
                                 variant="secondary"
+                                disabled={!isPlayerVerified || actionId === p.playerId}
                                 loading={actionId === p.playerId}
                                 onClick={() => handleRosterAction(p.playerId, 'add')}
                                 leftIcon={<UserPlus className="h-3 w-3" />}

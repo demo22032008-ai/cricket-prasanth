@@ -13,6 +13,9 @@ import type { CricketRole, VerificationStatus } from '@/types';
 
 interface DigitalPlayerCardProps {
   playerId: string;
+  username?: string;
+  gameName?: string;
+  teamName?: string | null;
   displayName: string;
   photoURL?: string | null;
   hometown?: string;
@@ -30,6 +33,9 @@ interface DigitalPlayerCardProps {
  */
 export function DigitalPlayerCard({
   playerId,
+  username,
+  gameName = 'Cricket',
+  teamName,
   displayName,
   photoURL,
   hometown,
@@ -106,6 +112,20 @@ export function DigitalPlayerCard({
           </span>
           <span className="text-slate-600">•</span>
           <span>{age !== null && age !== undefined ? `Age ${age}` : 'Age —'}</span>
+          <span className="text-slate-600">•</span>
+          <span>{gameName}</span>
+          {username && (
+            <>
+              <span className="text-slate-600">•</span>
+              <span>@{username}</span>
+            </>
+          )}
+          {teamName && (
+            <>
+              <span className="text-slate-600">•</span>
+              <span className="text-emerald-300">{teamName}</span>
+            </>
+          )}
         </div>
 
         {/* Cricket Roles */}

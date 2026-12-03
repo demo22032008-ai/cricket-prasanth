@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { httpsCallable } from 'firebase/functions';
-import { ref, uploadBytes } from 'firebase/storage';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteObject, ref, uploadBytes } from 'firebase/storage';
 import {
   AlertCircle,
   BadgeCheck,
@@ -13,7 +14,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { functions, storage } from '@/config/firebase';
+import { db, functions, storage } from '@/config/firebase';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { useAuth } from '@/hooks/useAuth';
@@ -21,6 +22,47 @@ import type { AadhaarVerificationStatus } from '@/types';
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 const MAX_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+async function compressImageToDataUrl(file: File, maxDim = 760, quality = 0.6): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Canvas not supported'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Failed to read image'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out.`)), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
 
 const statusConfig: Record<
   AadhaarVerificationStatus,
@@ -114,8 +156,8 @@ export function AadhaarVerificationCard() {
     setError(null);
     setSuccess(null);
 
-    if (!user || !storage || !functions) {
-      setError('Private storage or backend functions are not configured.');
+    if (!user || !db) {
+      setError('Authentication or Firestore is not configured.');
       return;
     }
 
@@ -145,19 +187,85 @@ export function AadhaarVerificationCard() {
       const backExt = backFile.name.split('.').pop()?.toLowerCase() || 'jpg';
       const frontPath = `privateAadhaar/${user.uid}/front.${frontExt}`;
       const backPath = `privateAadhaar/${user.uid}/back.${backExt}`;
+      const last4 = digitsOnly.slice(-4);
+      const maskedAadhaar = `XXXX-XXXX-${last4}`;
 
-      await Promise.all([
-        uploadBytes(ref(storage, frontPath), frontFile, { contentType: frontFile.type }),
-        uploadBytes(ref(storage, backPath), backFile, { contentType: backFile.type }),
-      ]);
+      let uploadedToStorage = false;
+      if (storage) {
+        try {
+          storage.maxUploadRetryTime = 3500;
+          await withTimeout(
+            Promise.all([
+              uploadBytes(ref(storage, frontPath), frontFile, { contentType: frontFile.type }),
+              uploadBytes(ref(storage, backPath), backFile, { contentType: backFile.type }),
+            ]),
+            4000,
+            'Firebase Storage upload'
+          );
+          uploadedToStorage = true;
+        } catch {
+          uploadedToStorage = false;
+        }
+      }
 
-      const fn = httpsCallable(functions, 'submitAadhaarVerification');
-      await fn({
-        aadhaarDigits: digitsOnly,
+      if (uploadedToStorage && functions) {
+        try {
+          const fn = httpsCallable(functions, 'submitAadhaarVerification');
+          await withTimeout(
+            fn({
+              aadhaarDigits: digitsOnly,
+              verificationMode: mode,
+              frontStoragePath: frontPath,
+              backStoragePath: backPath,
+              consentAccepted: true,
+            }),
+            5000,
+            'Cloud Function submission'
+          );
+          setAadhaarDigits('');
+          setFrontFile(null);
+          setBackFile(null);
+          setFrontPreview(null);
+          setBackPreview(null);
+          setSuccess('Private Aadhaar documents submitted for authorized verification.');
+          return;
+        } catch {
+          // Fall back to private Firestore document when Cloud Functions are not deployed
+        }
+      }
+
+      let frontDataUrl: string | null = null;
+      let backDataUrl: string | null = null;
+      if (!uploadedToStorage) {
+        [frontDataUrl, backDataUrl] = await Promise.all([
+          compressImageToDataUrl(frontFile),
+          compressImageToDataUrl(backFile),
+        ]);
+      }
+
+      await setDoc(doc(db, 'privateAadhaarVerifications', user.uid), {
+        uid: user.uid,
+        playerId: profile?.playerId ?? '',
+        displayName: profile?.displayName ?? user.displayName ?? 'Player',
+        aadhaarNumber: mode === 'full' ? digitsOnly : maskedAadhaar,
+        maskedAadhaar,
+        aadhaarLast4: last4,
         verificationMode: mode,
-        frontStoragePath: frontPath,
-        backStoragePath: backPath,
+        frontStoragePath: uploadedToStorage ? frontPath : null,
+        backStoragePath: uploadedToStorage ? backPath : null,
+        frontDataUrl,
+        backDataUrl,
+        status: 'pending',
+        privateRejectionReason: '',
         consentAccepted: true,
+        submittedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await updateDoc(doc(db, 'users', user.uid), {
+        aadhaarStatus: 'pending',
+        aadhaarLast4: last4,
+        updatedAt: serverTimestamp(),
       });
 
       setAadhaarDigits('');
@@ -166,21 +274,51 @@ export function AadhaarVerificationCard() {
       setFrontPreview(null);
       setBackPreview(null);
       setSuccess('Private Aadhaar documents submitted for authorized verification.');
-    } catch {
-      setError('Failed to submit Aadhaar verification. Please check your files and try again.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to submit Aadhaar verification. Please check your files and try again.'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDeleteDocs = async () => {
-    if (!functions) return;
+    if (!user || !db) return;
     setDeleting(true);
     setError(null);
     setSuccess(null);
     try {
-      const fn = httpsCallable(functions, 'deleteMyAadhaarDocuments');
-      await fn();
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'deleteMyAadhaarDocuments');
+          await fn();
+          setSuccess('Your uploaded Aadhaar documents have been permanently deleted.');
+          return;
+        } catch {
+          // Fall back to direct Firestore/Storage delete when Cloud Functions are not deployed
+        }
+      }
+
+      if (storage) {
+        await Promise.allSettled([
+          deleteObject(ref(storage, `privateAadhaar/${user.uid}/front.jpg`)),
+          deleteObject(ref(storage, `privateAadhaar/${user.uid}/front.png`)),
+          deleteObject(ref(storage, `privateAadhaar/${user.uid}/front.webp`)),
+          deleteObject(ref(storage, `privateAadhaar/${user.uid}/back.jpg`)),
+          deleteObject(ref(storage, `privateAadhaar/${user.uid}/back.png`)),
+          deleteObject(ref(storage, `privateAadhaar/${user.uid}/back.webp`)),
+        ]);
+      }
+      await deleteDoc(doc(db, 'privateAadhaarVerifications', user.uid));
+      await updateDoc(doc(db, 'users', user.uid), {
+        aadhaarStatus: 'not_submitted',
+        aadhaarLast4: '',
+        aadhaarPrivateNote: '',
+        updatedAt: serverTimestamp(),
+      });
       setSuccess('Your uploaded Aadhaar documents have been permanently deleted.');
     } catch {
       setError('Unable to delete Aadhaar documents.');

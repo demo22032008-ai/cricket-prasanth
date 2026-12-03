@@ -1,12 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { httpsCallable } from 'firebase/functions';
-import { collection, doc, onSnapshot, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  addDoc,
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
 import {
   AlertCircle,
   BadgeCheck,
   Camera,
   Check,
   CheckCircle2,
+  Clock,
   Edit3,
   Plus,
   Search,
@@ -30,10 +42,19 @@ import type {
   CricketTeam,
   PublicPlayerProfile,
   SiteConfig,
+  TeamLeaderRequest,
   UserProfile,
 } from '@/types';
 
-type AdminTab = 'players' | 'teams' | 'aadhaar' | 'content';
+type AdminTab = 'players' | 'leader_requests' | 'teams' | 'aadhaar' | 'history' | 'content';
+
+interface AuditHistoryItem {
+  id: string;
+  action: string;
+  actorEmail?: string;
+  targetId?: string;
+  details?: Record<string, unknown>;
+}
 
 const roleOptions: CricketRole[] = [
   'Batsman',
@@ -44,15 +65,23 @@ const roleOptions: CricketRole[] = [
 ];
 
 export function AdminDashboardPage() {
-  const { isAadhaarVerifier } = useAuth();
+  const { user, isAadhaarVerifier } = useAuth();
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   const [tab, setTab] = useState<AdminTab>('players');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [players, setPlayers] = useState<PublicPlayerProfile[]>([]);
   const [teams, setTeams] = useState<CricketTeam[]>([]);
+  const [leaderRequests, setLeaderRequests] = useState<TeamLeaderRequest[]>([]);
+  const [historyLogs, setHistoryLogs] = useState<AuditHistoryItem[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [reasonTarget, setReasonTarget] = useState<{
+    playerId: string;
+    displayName: string;
+    status: 'rejected' | 'resubmission_required';
+  } | null>(null);
+  const [reviewReason, setReviewReason] = useState('');
 
   // Create Admin Player Modal
   const [showCreatePlayer, setShowCreatePlayer] = useState(false);
@@ -109,12 +138,25 @@ export function AdminDashboardPage() {
         if (cfg.termsText) setTermsText(cfg.termsText);
       }
     });
+    const unsubLR = onSnapshot(collection(db, 'teamLeaderRequests'), (snap) => {
+      setLeaderRequests(snap.docs.map((d) => d.data() as TeamLeaderRequest));
+    });
+    const unsubHist = onSnapshot(
+      query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(50)),
+      (snap) => {
+        setHistoryLogs(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditHistoryItem, 'id'>) }))
+        );
+      }
+    );
 
     return () => {
       unsubU();
       unsubP();
       unsubT();
       unsubCfg();
+      unsubLR();
+      unsubHist();
     };
   }, []);
 
@@ -178,17 +220,20 @@ export function AdminDashboardPage() {
 
   const handleVerifyPlayer = async (
     playerId: string,
-    status: 'verified' | 'rejected' | 'not_verified'
+    status: 'verified' | 'rejected' | 'resubmission_required' | 'not_verified',
+    reason = ''
   ) => {
     setActionId(playerId);
     setError(null);
     setBanner(null);
     try {
-      if (functions) {
+      if (functions && status !== 'resubmission_required') {
         try {
           const fn = httpsCallable(functions, 'adminVerifyPlayer');
-          await fn({ playerId, status });
-          setBanner(`Player ${playerId} marked as ${status}.`);
+          await fn({ playerId, status, reason });
+          setReasonTarget(null);
+          setReviewReason('');
+          setBanner(`Player ${playerId} marked as ${status.replace('_', ' ')}.`);
           return;
         } catch {
           // Fall back to direct Firestore update when Cloud Functions are not deployed
@@ -208,13 +253,71 @@ export function AdminDashboardPage() {
       if (targetPlayer?.uid && !targetPlayer.uid.startsWith('manual_')) {
         await updateDoc(doc(db, 'users', targetPlayer.uid), {
           verificationStatus: status,
+          verificationNote: reason.trim(),
           updatedAt: serverTimestamp(),
         });
       }
 
-      setBanner(`Player ${playerId} marked as ${status}.`);
+      await addDoc(collection(db, 'auditLogs'), {
+        actorUid: user?.uid ?? 'admin',
+        actorEmail: user?.email ?? '',
+        action: `ADMIN_PLAYER_${status.toUpperCase()}`,
+        targetId: playerId,
+        details: { reason: reason.trim() },
+        createdAt: serverTimestamp(),
+      });
+
+      setReasonTarget(null);
+      setReviewReason('');
+      setBanner(`Player ${playerId} marked as ${status.replace('_', ' ')}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to verify player.');
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const handleLeaderRequestDecision = async (
+    req: TeamLeaderRequest,
+    decision: 'approved' | 'rejected',
+    note = ''
+  ) => {
+    if (!db) return;
+    setActionId(req.uid);
+    setError(null);
+    setBanner(null);
+    try {
+      await updateDoc(doc(db, 'teamLeaderRequests', req.uid), {
+        status: decision,
+        reviewerNote: note.trim(),
+        reviewedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (decision === 'approved') {
+        await updateDoc(doc(db, 'users', req.uid), {
+          role: 'team_leader',
+          isTeamLeader: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await addDoc(collection(db, 'auditLogs'), {
+        actorUid: user?.uid ?? 'admin',
+        actorEmail: user?.email ?? '',
+        action: `TEAM_LEADER_REQUEST_${decision.toUpperCase()}`,
+        targetId: req.playerId,
+        details: { proposedTeamName: req.proposedTeamName, note: note.trim() },
+        createdAt: serverTimestamp(),
+      });
+
+      setBanner(
+        decision === 'approved'
+          ? `Approved ${req.displayName} as Team Leader.`
+          : `Rejected Team Leader request for ${req.displayName}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to process Team Leader request.');
     } finally {
       setActionId(null);
     }
@@ -408,11 +511,17 @@ export function AdminDashboardPage() {
         {/* Section Tabs */}
         <div className="flex flex-wrap gap-2">
           {[
-            { id: 'players' as const, label: 'Users & Players', icon: Users },
+            { id: 'players' as const, label: 'Player Verifications', icon: Users },
+            {
+              id: 'leader_requests' as const,
+              label: `Team Leader Requests (${leaderRequests.filter((r) => r.status === 'pending').length})`,
+              icon: Shield,
+            },
             { id: 'teams' as const, label: 'Teams & Leaders', icon: Shield },
             ...(isAadhaarVerifier
               ? [{ id: 'aadhaar' as const, label: 'Aadhaar Verification', icon: BadgeCheck }]
               : []),
+            { id: 'history' as const, label: 'Verification History', icon: Clock },
             { id: 'content' as const, label: 'Welcome / About / T&C', icon: Edit3 },
           ].map((item) => {
             const Icon = item.icon;
@@ -451,10 +560,11 @@ export function AdminDashboardPage() {
                   className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-slate-900"
                 >
                   <option value="all">All Statuses</option>
-                  <option value="not_verified">Not Verified</option>
-                  <option value="pending">Pending</option>
-                  <option value="verified">Verified</option>
-                  <option value="rejected">Rejected</option>
+                  <option value="pending">Pending Verifications</option>
+                  <option value="verified">Verified Players</option>
+                  <option value="rejected">Rejected Requests</option>
+                  <option value="resubmission_required">Resubmission Requests</option>
+                  <option value="not_verified">Incomplete Profiles</option>
                 </select>
               </div>
 
@@ -597,9 +707,32 @@ export function AdminDashboardPage() {
                         </PrimaryButton>
                         <PrimaryButton
                           size="sm"
+                          variant="secondary"
+                          disabled={actionId === p.playerId}
+                          onClick={() => {
+                            setReviewReason('');
+                            setReasonTarget({
+                              playerId: p.playerId,
+                              displayName: p.displayName,
+                              status: 'resubmission_required',
+                            });
+                          }}
+                          leftIcon={<Clock className="h-3 w-3" />}
+                        >
+                          Resubmit
+                        </PrimaryButton>
+                        <PrimaryButton
+                          size="sm"
                           variant="danger"
                           disabled={actionId === p.playerId}
-                          onClick={() => handleVerifyPlayer(p.playerId, 'rejected')}
+                          onClick={() => {
+                            setReviewReason('');
+                            setReasonTarget({
+                              playerId: p.playerId,
+                              displayName: p.displayName,
+                              status: 'rejected',
+                            });
+                          }}
                           leftIcon={<X className="h-3 w-3" />}
                         >
                           Reject
@@ -629,6 +762,125 @@ export function AdminDashboardPage() {
                 </tbody>
               </table>
             </div>
+          </GlassCard>
+        )}
+
+        {/* Tab 1.5: Team Leader Requests */}
+        {tab === 'leader_requests' && (
+          <GlassCard className="p-6 space-y-4" glow="teal">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Team Leader Role Requests
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Review requests from Verified Players applying to become Team Leaders.
+              </p>
+            </div>
+
+            {leaderRequests.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">
+                No Team Leader requests submitted yet.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {leaderRequests.map((req) => (
+                  <div
+                    key={req.uid}
+                    className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/60 p-4 dark:border-white/10 dark:bg-white/[0.03] sm:flex-row sm:items-center"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">
+                          {req.displayName}
+                        </p>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          {req.playerId}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
+                            req.status === 'approved'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : req.status === 'rejected'
+                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                        Proposed Team: <strong>{req.proposedTeamName}</strong> • {req.town}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        Reason: {req.reason}
+                      </p>
+                    </div>
+
+                    {req.status === 'pending' && (
+                      <div className="flex gap-2">
+                        <PrimaryButton
+                          size="sm"
+                          loading={actionId === req.uid}
+                          onClick={() => handleLeaderRequestDecision(req, 'approved')}
+                          leftIcon={<Check className="h-3.5 w-3.5" />}
+                        >
+                          Approve Leader
+                        </PrimaryButton>
+                        <PrimaryButton
+                          size="sm"
+                          variant="danger"
+                          disabled={actionId === req.uid}
+                          onClick={() =>
+                            handleLeaderRequestDecision(req, 'rejected', 'Not approved by Admin')
+                          }
+                          leftIcon={<X className="h-3.5 w-3.5" />}
+                        >
+                          Reject
+                        </PrimaryButton>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </GlassCard>
+        )}
+
+        {/* Tab 4.5: Verification History */}
+        {tab === 'history' && (
+          <GlassCard className="p-6 space-y-4" glow="blue">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Verification History
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Recent player verification decisions and Team Leader approvals.
+              </p>
+            </div>
+            {historyLogs.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">
+                No verification history recorded yet.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {historyLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 text-xs dark:border-white/10 dark:bg-white/[0.02]"
+                  >
+                    <div>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                        {log.action}
+                      </span>{' '}
+                      <span className="font-mono text-slate-500">Target: {log.targetId || '—'}</span>
+                    </div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      By: {log.actorEmail || 'Admin'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </GlassCard>
         )}
 
@@ -879,6 +1131,69 @@ export function AdminDashboardPage() {
               </PrimaryButton>
               <PrimaryButton type="submit" size="sm" loading={actionId === 'edit-player'}>
                 Save Changes
+              </PrimaryButton>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reject / Resubmission Reason Modal */}
+      {reasonTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setReasonTarget(null)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleVerifyPlayer(reasonTarget.playerId, reasonTarget.status, reviewReason);
+            }}
+            className="relative z-10 w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {reasonTarget.status === 'rejected'
+                  ? `Reject ${reasonTarget.displayName}`
+                  : `Request Resubmission — ${reasonTarget.displayName}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReasonTarget(null)}
+                className="rounded-lg p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Reason / Required Information
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={reviewReason}
+                onChange={(e) => setReviewReason(e.target.value)}
+                placeholder="Explain what needs to be corrected or updated..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <PrimaryButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setReasonTarget(null)}
+              >
+                Cancel
+              </PrimaryButton>
+              <PrimaryButton
+                type="submit"
+                size="sm"
+                variant={reasonTarget.status === 'rejected' ? 'danger' : 'primary'}
+                loading={actionId === reasonTarget.playerId}
+              >
+                {reasonTarget.status === 'rejected' ? 'Confirm Reject' : 'Request Resubmission'}
               </PrimaryButton>
             </div>
           </form>

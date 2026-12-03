@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { httpsCallable } from 'firebase/functions';
 import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  updateDoc,
+} from 'firebase/firestore';
+import { getDownloadURL, ref } from 'firebase/storage';
+import {
   AlertCircle,
   BadgeCheck,
   Eye,
@@ -10,7 +19,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { functions } from '@/config/firebase';
+import { db, functions, storage } from '@/config/firebase';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
@@ -46,19 +55,45 @@ export function AadhaarReviewPanel() {
   const [error, setError] = useState<string | null>(null);
 
   const loadList = useCallback(async () => {
-    if (!functions) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     setError(null);
     try {
-      const fn = httpsCallable<undefined, { items: AadhaarListItem[] }>(
-        functions,
-        'listAadhaarVerifications'
-      );
-      const res = await fn();
-      setItems(res.data.items);
+      if (functions) {
+        try {
+          const fn = httpsCallable<undefined, { items: AadhaarListItem[] }>(
+            functions,
+            'listAadhaarVerifications'
+          );
+          const res = await fn();
+          setItems(res.data.items);
+          return;
+        } catch {
+          // Fall back to direct Firestore query when Cloud Functions are not deployed
+        }
+      }
+
+      if (!db) {
+        setItems([]);
+        return;
+      }
+
+      const snap = await getDocs(collection(db, 'privateAadhaarVerifications'));
+      const list: AadhaarListItem[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          uid: String(data.uid ?? d.id),
+          playerId: String(data.playerId ?? ''),
+          displayName: String(data.displayName ?? 'Player'),
+          maskedAadhaar: String(data.maskedAadhaar ?? `XXXX-XXXX-${String(data.aadhaarLast4 ?? '')}`),
+          aadhaarLast4: String(data.aadhaarLast4 ?? ''),
+          verificationMode: data.verificationMode === 'full' ? 'full' : 'masked_last4',
+          status: (data.status as AadhaarVerificationStatus) ?? 'pending',
+          privateRejectionReason:
+            typeof data.privateRejectionReason === 'string' ? data.privateRejectionReason : undefined,
+          submittedAt: typeof data.submittedAt === 'string' ? data.submittedAt : null,
+        };
+      });
+      setItems(list);
     } catch {
       setError('Unable to load private Aadhaar verification queue.');
     } finally {
@@ -71,18 +106,60 @@ export function AadhaarReviewPanel() {
   }, [loadList]);
 
   const handleInspect = async (targetUid: string) => {
-    if (!functions) return;
     setLoadingDetailUid(targetUid);
     setError(null);
     setRevealFull(false);
     try {
-      const fn = httpsCallable<{ targetUid: string }, AadhaarDetail>(
-        functions,
-        'getAadhaarVerificationDetail'
-      );
-      const res = await fn({ targetUid });
-      setDetail(res.data);
-      setPrivateReason(res.data.privateRejectionReason ?? '');
+      if (functions) {
+        try {
+          const fn = httpsCallable<{ targetUid: string }, AadhaarDetail>(
+            functions,
+            'getAadhaarVerificationDetail'
+          );
+          const res = await fn({ targetUid });
+          setDetail(res.data);
+          setPrivateReason(res.data.privateRejectionReason ?? '');
+          return;
+        } catch {
+          // Fall back to direct Firestore/Storage read when Cloud Functions are not deployed
+        }
+      }
+
+      if (!db) throw new Error('Firestore not configured.');
+      const snap = await getDoc(doc(db, 'privateAadhaarVerifications', targetUid));
+      if (!snap.exists()) {
+        throw new Error('Document not found.');
+      }
+      const data = snap.data() as Record<string, unknown>;
+      let frontUrl: string | null =
+        typeof data.frontDataUrl === 'string' ? data.frontDataUrl : null;
+      let backUrl: string | null =
+        typeof data.backDataUrl === 'string' ? data.backDataUrl : null;
+
+      if (!frontUrl && storage && typeof data.frontStoragePath === 'string') {
+        frontUrl = await getDownloadURL(ref(storage, data.frontStoragePath)).catch(() => null);
+      }
+      if (!backUrl && storage && typeof data.backStoragePath === 'string') {
+        backUrl = await getDownloadURL(ref(storage, data.backStoragePath)).catch(() => null);
+      }
+
+      const loaded: AadhaarDetail = {
+        uid: String(data.uid ?? targetUid),
+        playerId: String(data.playerId ?? ''),
+        displayName: String(data.displayName ?? 'Player'),
+        maskedAadhaar: String(data.maskedAadhaar ?? `XXXX-XXXX-${String(data.aadhaarLast4 ?? '')}`),
+        aadhaarLast4: String(data.aadhaarLast4 ?? ''),
+        verificationMode: data.verificationMode === 'full' ? 'full' : 'masked_last4',
+        status: (data.status as AadhaarVerificationStatus) ?? 'pending',
+        privateRejectionReason:
+          typeof data.privateRejectionReason === 'string' ? data.privateRejectionReason : undefined,
+        submittedAt: typeof data.submittedAt === 'string' ? data.submittedAt : null,
+        aadhaarNumber: String(data.aadhaarNumber ?? data.maskedAadhaar ?? ''),
+        frontSignedUrl: frontUrl,
+        backSignedUrl: backUrl,
+      };
+      setDetail(loaded);
+      setPrivateReason(loaded.privateRejectionReason ?? '');
     } catch {
       setError('Unable to load private Aadhaar documents.');
     } finally {
@@ -93,7 +170,7 @@ export function AadhaarReviewPanel() {
   const handleDecision = async (
     decision: 'under_review' | 'verified' | 'rejected' | 'resubmission_required'
   ) => {
-    if (!functions || !detail) return;
+    if (!detail) return;
     if (
       (decision === 'rejected' || decision === 'resubmission_required') &&
       privateReason.trim().length < 5
@@ -107,12 +184,36 @@ export function AadhaarReviewPanel() {
     setBanner(null);
 
     try {
-      const fn = httpsCallable(functions, 'reviewAadhaarVerification');
-      await fn({
-        targetUid: detail.uid,
-        decision,
-        privateReason: privateReason.trim(),
+      if (functions) {
+        try {
+          const fn = httpsCallable(functions, 'reviewAadhaarVerification');
+          await fn({
+            targetUid: detail.uid,
+            decision,
+            privateReason: privateReason.trim(),
+          });
+          setDetail(null);
+          setBanner(`Aadhaar status updated to ${decision.replace('_', ' ')}.`);
+          await loadList();
+          return;
+        } catch {
+          // Fall back to direct Firestore update when Cloud Functions are not deployed
+        }
+      }
+
+      if (!db) throw new Error('Firestore not configured.');
+      const trimmedReason = privateReason.trim();
+      await updateDoc(doc(db, 'privateAadhaarVerifications', detail.uid), {
+        status: decision,
+        privateRejectionReason: trimmedReason,
+        updatedAt: serverTimestamp(),
       });
+      await updateDoc(doc(db, 'users', detail.uid), {
+        aadhaarStatus: decision,
+        aadhaarPrivateNote: trimmedReason,
+        updatedAt: serverTimestamp(),
+      });
+
       setDetail(null);
       setBanner(`Aadhaar status updated to ${decision.replace('_', ' ')}.`);
       await loadList();

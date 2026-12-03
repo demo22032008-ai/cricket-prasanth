@@ -7,7 +7,8 @@ export type VerificationStatus =
   | 'not_requested'
   | 'pending'
   | 'verified'
-  | 'rejected';
+  | 'rejected'
+  | 'resubmission_required';
 
 export type AadhaarVerificationStatus =
   | 'not_submitted'
@@ -27,6 +28,8 @@ export type CricketRole =
 export interface UserProfile {
   uid: string;
   playerId: string;
+  username?: string;
+  gameName?: string;
   displayName: string;
   email: string;
   photoURL?: string | null;
@@ -37,6 +40,8 @@ export interface UserProfile {
   isActive?: boolean;
   verificationStatus: VerificationStatus;
   verificationNote?: string;
+  verificationSubmittedAt?: string;
+  verificationConsentAccepted?: boolean;
   aadhaarStatus?: AadhaarVerificationStatus;
   aadhaarLast4?: string;
   aadhaarPrivateNote?: string;
@@ -57,14 +62,20 @@ export interface UserProfile {
 export interface PublicPlayerProfile {
   uid: string;
   playerId: string;
+  username?: string;
+  gameName?: string;
   displayName: string;
   photoURL?: string | null;
+  age?: number | null;
   hometown?: string;
   cricketRoles?: CricketRole[];
   battingStyle?: string;
   bowlingStyle?: string;
   teamId?: string | null;
   teamName?: string | null;
+  matchesPlayed?: number;
+  totalRuns?: number;
+  totalWickets?: number;
   isAdminCreated?: boolean;
   isActive?: boolean;
   verificationStatus: VerificationStatus;
@@ -73,6 +84,8 @@ export interface PublicPlayerProfile {
 
 export interface EditableProfileFields {
   displayName?: string;
+  username?: string;
+  gameName?: string;
   photoURL?: string | null;
   photoPublicId?: string | null;
   dateOfBirth?: string;
@@ -82,6 +95,20 @@ export interface EditableProfileFields {
   cricketRoles?: CricketRole[];
   battingStyle?: string;
   bowlingStyle?: string;
+}
+
+export interface TeamLeaderRequest {
+  uid: string;
+  playerId: string;
+  displayName: string;
+  email: string;
+  proposedTeamName: string;
+  town: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewerNote?: string;
+  submittedAt: string;
+  reviewedAt?: string;
 }
 
 export interface TeamRosterMember {
@@ -214,6 +241,7 @@ export interface AuthContextValue {
   }) => Promise<void>;
   logout: () => Promise<void>;
   updateUserProfile: (updates: EditableProfileFields) => Promise<void>;
+  deleteAccount: (password?: string) => Promise<void>;
 }
 
 export interface NotificationItem {

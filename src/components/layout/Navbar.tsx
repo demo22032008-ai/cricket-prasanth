@@ -64,7 +64,7 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
             Home
           </NavLink>
           <NavLink to="/players" className={navLinkClass}>
-            Players
+            Search Players
           </NavLink>
           <NavLink to="/teams" className={navLinkClass}>
             Teams
@@ -80,7 +80,7 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
           </NavLink>
           {user && (
             <NavLink to="/profile" className={navLinkClass}>
-              Profile
+              My Profile
             </NavLink>
           )}
           {isAdmin && (
@@ -186,7 +186,7 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
                 Home
               </NavLink>
               <NavLink to="/players" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
-                Players
+                Search Players
               </NavLink>
               <NavLink to="/teams" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
                 Teams
@@ -202,7 +202,7 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
               </NavLink>
               {user && (
                 <NavLink to="/profile" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
-                  Profile
+                  My Profile
                 </NavLink>
               )}
               {isAdmin && (

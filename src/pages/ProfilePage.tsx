@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowLeft,
@@ -12,12 +12,14 @@ import {
   ChevronRight,
   Edit3,
   Globe,
+  Lock,
   Mail,
   MapPin,
   Phone,
   Save,
   Shield,
   ShieldAlert,
+  Trash2,
   Trophy,
   Upload,
   User,
@@ -38,6 +40,7 @@ import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { VerificationStatusBadge } from '@/components/ui/VerificationStatusBadge';
 import { PlayerVerificationCard } from '@/components/profile/PlayerVerificationCard';
 import { AadhaarVerificationCard } from '@/components/profile/AadhaarVerificationCard';
+import { TeamLeaderRequestCard } from '@/components/profile/TeamLeaderRequestCard';
 import { DigitalPlayerCard } from '@/components/profile/DigitalPlayerCard';
 import { useAuth } from '@/hooks/useAuth';
 import { calculateAge } from '@/utils/player';
@@ -76,15 +79,23 @@ function formatDisplayDate(isoDate?: string): string {
 }
 
 export function ProfilePage() {
-  const { user, profile, isAdmin, isTeamLeader, updateUserProfile } = useAuth();
+  const { user, profile, isAdmin, isTeamLeader, updateUserProfile, deleteAccount } = useAuth();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [activeTab, setActiveTab] = useState<ProfileTab>('profile');
   const [editOpen, setEditOpen] = useState(false);
+  const [correctionOpen, setCorrectionOpen] = useState(false);
+  const [correctionText, setCorrectionText] = useState('');
+  const [sendingCorrection, setSendingCorrection] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   // Form fields
   const [displayName, setDisplayName] = useState('');
+  const [username, setUsername] = useState('');
+  const [gameName, setGameName] = useState('Cricket');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [hometown, setHometown] = useState('');
@@ -106,6 +117,8 @@ export function ProfilePage() {
 
   useEffect(() => {
     setDisplayName(profile?.displayName ?? user?.displayName ?? '');
+    setUsername(profile?.username ?? '');
+    setGameName(profile?.gameName ?? 'Cricket');
     setDateOfBirth(profile?.dateOfBirth ?? '');
     setPhoneNumber(profile?.phoneNumber ?? '');
     setHometown(profile?.hometown ?? '');
@@ -239,6 +252,8 @@ export function ProfilePage() {
     try {
       await updateUserProfile({
         displayName: displayName.trim(),
+        username: username.trim(),
+        gameName: gameName.trim() || 'Cricket',
         dateOfBirth,
         phoneNumber: phoneNumber.trim(),
         hometown: hometown.trim(),
@@ -253,6 +268,51 @@ export function ProfilePage() {
       setError(err instanceof Error ? err.message : 'Failed to save profile.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSubmitCorrection = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile || !db || !correctionText.trim()) return;
+    setSendingCorrection(true);
+    setError(null);
+    setSavedMessage(null);
+    try {
+      await setDoc(doc(db, 'profileCorrectionRequests', user.uid), {
+        uid: user.uid,
+        playerId: profile.playerId,
+        displayName: profile.displayName,
+        requestedChange: correctionText.trim(),
+        status: 'pending',
+        submittedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      });
+      setCorrectionOpen(false);
+      setCorrectionText('');
+      setSavedMessage('Correction request sent to Normal Admin for review.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to submit correction request.');
+    } finally {
+      setSendingCorrection(false);
+    }
+  };
+
+  const handleDeleteAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    setDeletingAccount(true);
+    setError(null);
+    try {
+      await deleteAccount(deletePassword);
+      setDeleteOpen(false);
+      navigate('/');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to delete account. Please re-authenticate and try again.'
+      );
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -456,18 +516,34 @@ export function ProfilePage() {
               <div className="space-y-5">
                 {/* Personal Information Card */}
                 <GlassCard className="p-5 sm:p-6" glow="emerald">
-                  <div className="flex items-center justify-between border-b border-slate-200/80 pb-4 dark:border-white/10">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-4 dark:border-white/10">
                     <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
                       Personal Information
                     </h3>
-                    <PrimaryButton
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => setEditOpen(true)}
-                      leftIcon={<Edit3 className="h-3.5 w-3.5 text-emerald-500" />}
-                    >
-                      Edit Profile
-                    </PrimaryButton>
+                    {isVerified ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                          <Lock className="h-3 w-3" />
+                          Verified Profile Locked
+                        </span>
+                        <PrimaryButton
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setCorrectionOpen(true)}
+                        >
+                          Request Correction
+                        </PrimaryButton>
+                      </div>
+                    ) : (
+                      <PrimaryButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setEditOpen(true)}
+                        leftIcon={<Edit3 className="h-3.5 w-3.5 text-emerald-500" />}
+                      >
+                        Edit Profile
+                      </PrimaryButton>
+                    )}
                   </div>
 
                   <dl className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -479,6 +555,30 @@ export function ProfilePage() {
                         </dt>
                         <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                           {displayName || 'Not provided'}
+                        </dd>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
+                      <User className="h-4 w-4 shrink-0 text-teal-500" />
+                      <div className="min-w-0">
+                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Username
+                        </dt>
+                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                          {username || 'Not set'}
+                        </dd>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
+                      <Trophy className="h-4 w-4 shrink-0 text-emerald-500" />
+                      <div className="min-w-0">
+                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Game Name &amp; Game ID
+                        </dt>
+                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                          {gameName || 'Cricket'} • {profile?.playerId ?? 'Pending'}
                         </dd>
                       </div>
                     </div>
@@ -562,26 +662,35 @@ export function ProfilePage() {
                       </div>
                     </div>
 
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={handlePhotoSelect}
-                      className="hidden"
-                    />
-                    <PrimaryButton
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      loading={uploadingPhoto}
-                      onClick={() => fileInputRef.current?.click()}
-                      leftIcon={<Upload className="h-3.5 w-3.5" />}
-                    >
-                      {uploadingPhoto ? 'Uploading...' : 'Change Photo'}
-                    </PrimaryButton>
+                    {!isVerified ? (
+                      <>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={handlePhotoSelect}
+                          className="hidden"
+                        />
+                        <PrimaryButton
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={uploadingPhoto}
+                          onClick={() => fileInputRef.current?.click()}
+                          leftIcon={<Upload className="h-3.5 w-3.5" />}
+                        >
+                          {uploadingPhoto ? 'Uploading...' : 'Change Photo'}
+                        </PrimaryButton>
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+                        <Lock className="h-3.5 w-3.5 text-emerald-500" />
+                        Locked After Verification
+                      </span>
+                    )}
                   </div>
 
-                  {!isCloudinaryUploadConfigured && (
+                  {!isVerified && !isCloudinaryUploadConfigured && (
                     <p className="mt-3 text-xs text-amber-600 dark:text-amber-300">
                       Set <code>VITE_CLOUDINARY_UPLOAD_PRESET</code> in <code>.env</code> to
                       enable Cloudinary photo uploads.
@@ -637,8 +746,35 @@ export function ProfilePage() {
                 {/* Request / Resubmit Player Verification */}
                 <PlayerVerificationCard completionPercent={completionPercent} />
 
+                {/* Become a Team Leader (requires Verified status) */}
+                <TeamLeaderRequestCard />
+
                 {/* Private Optional Aadhaar Verification */}
                 <AadhaarVerificationCard />
+
+                {/* Account Deletion (available even after verification lock) */}
+                <GlassCard className="border-rose-400/30 p-5 sm:p-6" glow="none">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                        Delete Account
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        Permanently deactivate your account and anonymize personal data. Tournament
+                        participation records are retained per policy.
+                      </p>
+                    </div>
+                    <PrimaryButton
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      onClick={() => setDeleteOpen(true)}
+                      leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+                    >
+                      Delete Account
+                    </PrimaryButton>
+                  </div>
+                </GlassCard>
               </div>
             )}
 
@@ -748,9 +884,9 @@ export function ProfilePage() {
         </div>
       </div>
 
-      {/* Edit Profile Modal */}
+      {/* Edit Profile Modal (disabled when verified) */}
       <AnimatePresence>
-        {editOpen && (
+        {editOpen && !isVerified && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <motion.div
               initial={{ opacity: 0 }}
@@ -790,6 +926,33 @@ export function ProfilePage() {
                       required
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Username
+                    </label>
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="@player_handle"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Game Name
+                    </label>
+                    <input
+                      type="text"
+                      value={gameName}
+                      onChange={(e) => setGameName(e.target.value)}
+                      placeholder="Cricket"
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-white"
                     />
                   </div>
@@ -932,6 +1095,128 @@ export function ProfilePage() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Request Correction Modal (for verified locked profiles) */}
+      {correctionOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setCorrectionOpen(false)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={handleSubmitCorrection}
+            className="relative z-10 w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Request Verified Profile Correction
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCorrectionOpen(false)}
+                className="rounded-lg p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Verified profiles cannot be edited directly. Describe the incorrect detail for an
+              authorized Admin to review.
+            </p>
+            <textarea
+              rows={3}
+              required
+              value={correctionText}
+              onChange={(e) => setCorrectionText(e.target.value)}
+              placeholder="Example: Correct spelling of my hometown or Game ID..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+            />
+            <div className="flex justify-end gap-2">
+              <PrimaryButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setCorrectionOpen(false)}
+              >
+                Cancel
+              </PrimaryButton>
+              <PrimaryButton type="submit" size="sm" loading={sendingCorrection}>
+                Send Request
+              </PrimaryButton>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Account Re-authentication & Confirmation Modal */}
+      {deleteOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            onClick={() => setDeleteOpen(false)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={handleDeleteAccount}
+            className="relative z-10 w-full max-w-md space-y-4 rounded-3xl border border-rose-400/30 bg-white p-6 shadow-2xl dark:border-rose-400/30 dark:bg-[#07101f]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <h3 className="font-display text-base font-bold text-rose-600 dark:text-rose-400">
+                Confirm Permanent Account Deletion
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteOpen(false)}
+                className="rounded-lg p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Your personal profile information and private Aadhaar documents will be permanently
+              removed or anonymized. Historical tournament records remain intact per retention
+              policy.
+            </p>
+            {user?.providerData.some((p) => p.providerId === 'password') ? (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Enter your password to re-authenticate
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  placeholder="Current password"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+                />
+              </div>
+            ) : (
+              <p className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                Clicking confirm will open Google sign-in to re-authenticate your account before
+                permanent deletion.
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <PrimaryButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setDeleteOpen(false)}
+              >
+                Cancel
+              </PrimaryButton>
+              <PrimaryButton
+                type="submit"
+                size="sm"
+                variant="danger"
+                loading={deletingAccount}
+              >
+                Permanently Delete Account
+              </PrimaryButton>
+            </div>
+          </form>
+        </div>
+      )}
     </DashboardLayout>
   );
 }

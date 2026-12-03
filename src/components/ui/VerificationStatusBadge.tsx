@@ -1,4 +1,4 @@
-import { BadgeCheck, Clock, ShieldAlert, XCircle } from 'lucide-react';
+import { AlertCircle, BadgeCheck, Clock, ShieldAlert, XCircle } from 'lucide-react';
 import type { VerificationStatus } from '@/types';
 
 interface VerificationStatusBadgeProps {
@@ -10,13 +10,13 @@ const config: Record<
   { label: string; classes: string; icon: typeof BadgeCheck }
 > = {
   not_verified: {
-    label: 'Not Verified',
+    label: 'Incomplete',
     classes:
       'border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-500/35 dark:bg-white/5 dark:text-slate-300',
     icon: ShieldAlert,
   },
   not_requested: {
-    label: 'Not Verified',
+    label: 'Incomplete',
     classes:
       'border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-500/35 dark:bg-white/5 dark:text-slate-300',
     icon: ShieldAlert,
@@ -38,6 +38,12 @@ const config: Record<
     classes:
       'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/15 dark:text-rose-300',
     icon: XCircle,
+  },
+  resubmission_required: {
+    label: 'Resubmission',
+    classes:
+      'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200',
+    icon: AlertCircle,
   },
 };
 
