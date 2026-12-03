@@ -14,42 +14,45 @@ service cloud.firestore {
     function isProAdmin() {
       return isSignedIn() && (
         request.auth.token.role == 'pro_admin'
-        || ('permissions' in request.auth.token && 'admins.manage' in request.auth.token.permissions)
+        || request.auth.token.isProAdmin == true
       );
     }
 
-    function hasPermission(perm) {
-      return isProAdmin() || (
-        isSignedIn()
-        && 'permissions' in request.auth.token
-        && perm in request.auth.token.permissions
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.role == 'admin'
+        || request.auth.token.role == 'verification_admin'
+        || request.auth.token.role == 'tournament_admin'
+        || isProAdmin()
       );
+    }
+
+    match /siteConfig/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
     }
 
     match /users/{userId} {
-      // Owner can read their private profile; Pro Admin or users.manage can read user docs
-      allow read: if isOwner(userId) || hasPermission('users.manage') || isProAdmin();
+      allow read: if isOwner(userId) || isAdmin();
 
-      // Users can create their own profile only with initial role "user",
-      // empty permissions, and verificationStatus "not_requested"
       allow create: if isOwner(userId)
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.role == 'user'
-        && (!('permissions' in request.resource.data) || request.resource.data.permissions.size() == 0)
-        && request.resource.data.verificationStatus == 'not_requested'
-        && request.resource.data.playerId is string
-        && request.resource.data.playerId.size() > 0;
+        && request.resource.data.verificationStatus in ['not_verified', 'not_requested']
+        && request.resource.data.playerId is string;
 
-      // Users can update only their own editable fields;
-      // role, permissions, verificationStatus, eligibleForTeamRegistration, playerId, uid, and createdAt are immutable from client
       allow update: if isOwner(userId)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'uid',
           'playerId',
           'role',
-          'permissions',
+          'isTeamLeader',
+          'isActive',
           'verificationStatus',
-          'eligibleForTeamRegistration',
+          'verificationNote',
+          'aadhaarStatus',
+          'aadhaarLast4',
+          'aadhaarPrivateNote',
           'createdAt'
         ]);
 
@@ -74,75 +77,25 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    match /verificationRequests/{requestId} {
-      // Only the submitting player or an admin with player.verify can read
-      allow read: if hasPermission('player.verify') || (isSignedIn() && resource.data.uid == request.auth.uid);
-
-      // Created, reviewed, approved, and rejected exclusively by Cloud Functions
-      allow create, update, delete: if false;
-    }
-
-    match /verifiedPlayers/{playerId} {
-      // Official verified player list (public-safe fields only, written by Cloud Functions)
-      allow read: if true;
-      allow write: if false;
-    }
-
-    match /teamLeaderRequests/{requestId} {
-      allow read: if hasPermission('team.verify')
-        || hasPermission('tournament.manage')
-        || isProAdmin()
-        || (isSignedIn() && resource.data.uid == request.auth.uid);
-      allow create, update, delete: if false;
-    }
-
     match /teams/{teamId} {
-      allow read: if isSignedIn();
-      // Created, edited, and roster-managed exclusively via Cloud Functions
-      allow create, update, delete: if false;
-    }
-
-    match /teamInvitations/{invitationId} {
-      allow read: if isSignedIn() && (
-        resource.data.leaderUid == request.auth.uid
-        || resource.data.targetUid == request.auth.uid
-      );
-      // Sent and answered exclusively via Cloud Functions
+      allow read: if true;
+      // Created, edited, verified, and roster-managed exclusively via Cloud Functions
       allow create, update, delete: if false;
     }
 
     match /tournaments/{tournamentId} {
-      // Publicly readable for /fixtures & bracket views
       allow read: if true;
-      // Created, locked, reopened, and updated exclusively via Cloud Functions
+      // Created, published, locked, and updated exclusively via Pro Admin Cloud Functions
       allow create, update, delete: if false;
     }
 
-    match /tournamentRegistrations/{registrationId} {
-      allow read: if isSignedIn();
-      // Submitted, approved, and rejected exclusively via Cloud Functions
+    match /tournamentApplications/{applicationId} {
+      // Only Approved applications are publicly readable; leaders/Pro Admin can read relevant apps
+      allow read: if resource.data.status == 'Approved'
+        || isProAdmin()
+        || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
+      // Submitted and reviewed exclusively via Cloud Functions
       allow create, update, delete: if false;
-    }
-
-    match /matches/{matchId} {
-      // Publicly readable for /fixtures and /matches/:matchId
-      allow read: if true;
-      // Generated, scheduled, and result-confirmed exclusively via Cloud Functions
-      allow create, update, delete: if false;
-    }
-
-    match /adminRequests/{requestId} {
-      // Users can read their own requests; Pro Admin can read all requests
-      allow read: if isProAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-
-      // Normal users can create a pending request only for verification_admin or tournament_admin
-      allow create: if isSignedIn()
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.status == 'pending'
-        && request.resource.data.requestedRole in ['verification_admin', 'tournament_admin'];
-
-      // Approvals/rejections happen exclusively via Firebase Cloud Functions (Admin SDK)
-      allow update, delete: if false;
     }
 
     match /notifications/{notificationId} {
@@ -154,9 +107,13 @@ service cloud.firestore {
     }
 
     match /auditLogs/{logId} {
-      // Written exclusively by Cloud Functions Admin SDK; readable by Pro Admin or system.monitor
-      allow read: if hasPermission('system.monitor') || isProAdmin();
+      allow read: if isProAdmin() || isAdmin();
       allow write: if false;
+    }
+
+    match /privateAadhaarVerifications/{userId} {
+      // Accessed exclusively via trusted Cloud Functions; never readable/writable from client
+      allow read, write: if false;
     }
 
     match /{document=**} {

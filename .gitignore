@@ -36,4 +36,3 @@ functions/lib
 .firebase/
 firebase-debug.log
 *serviceAccount*.json
-.vite/

@@ -8,10 +8,11 @@ import { GlassCard } from '@/components/ui/GlassCard';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
-import type { VerifiedPlayerRecord } from '@/types';
+import { VerificationStatusBadge } from '@/components/ui/VerificationStatusBadge';
+import type { PublicPlayerProfile } from '@/types';
 
 export function PlayersPage() {
-  const [players, setPlayers] = useState<VerifiedPlayerRecord[]>([]);
+  const [players, setPlayers] = useState<PublicPlayerProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 
@@ -22,9 +23,13 @@ export function PlayersPage() {
     }
 
     const unsub = onSnapshot(
-      collection(db, 'verifiedPlayers'),
+      collection(db, 'publicPlayers'),
       (snap) => {
-        setPlayers(snap.docs.map((d) => d.data() as VerifiedPlayerRecord));
+        setPlayers(
+          snap.docs
+            .map((d) => d.data() as PublicPlayerProfile)
+            .filter((p) => p.isActive !== false)
+        );
         setLoading(false);
       },
       () => setLoading(false)
@@ -94,11 +99,16 @@ export function PlayersPage() {
                       <h3 className="truncate font-display text-base font-bold text-slate-900 dark:text-white">
                         {player.displayName}
                       </h3>
-                      <BadgeCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+                      {player.verificationStatus === 'verified' && (
+                        <BadgeCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+                      )}
                     </div>
                     <p className="font-mono text-xs text-emerald-600 dark:text-emerald-400">
-                      {player.playerId}
+                      {player.playerId} {player.teamName ? `• ${player.teamName}` : ''}
                     </p>
+                    <div className="mt-1">
+                      <VerificationStatusBadge status={player.verificationStatus} />
+                    </div>
                     <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
                       <MapPin className="h-3 w-3 text-teal-500" />
                       {player.hometown || 'Community Player'}

@@ -37,8 +37,8 @@ import { NotificationBell } from '@/components/ui/NotificationBell';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { VerificationStatusBadge } from '@/components/ui/VerificationStatusBadge';
 import { PlayerVerificationCard } from '@/components/profile/PlayerVerificationCard';
+import { AadhaarVerificationCard } from '@/components/profile/AadhaarVerificationCard';
 import { DigitalPlayerCard } from '@/components/profile/DigitalPlayerCard';
-import { PlayerInvitationsCard } from '@/components/teams/PlayerInvitationsCard';
 import { useAuth } from '@/hooks/useAuth';
 import { calculateAge } from '@/utils/player';
 import type { CricketRole, CricketTeam } from '@/types';
@@ -370,7 +370,7 @@ export function ProfilePage() {
                 </h3>
                 {userTeam && (
                   <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold capitalize text-emerald-700 dark:text-emerald-300">
-                    {userTeam.registrationStatus.replace('_', ' ')}
+                    {userTeam.verificationStatus.replace('_', ' ')}
                   </span>
                 )}
               </div>
@@ -619,7 +619,7 @@ export function ProfilePage() {
                       <h3 className="mt-0.5 font-display text-base font-bold text-slate-900 dark:text-white">
                         {isVerified
                           ? 'Your profile is verified'
-                          : verificationStatus === 'pending' || verificationStatus === 'under_review'
+                          : verificationStatus === 'pending'
                             ? 'Verification is pending review'
                             : verificationStatus === 'rejected'
                               ? 'Verification was rejected'
@@ -636,6 +636,9 @@ export function ProfilePage() {
 
                 {/* Request / Resubmit Player Verification */}
                 <PlayerVerificationCard completionPercent={completionPercent} />
+
+                {/* Private Optional Aadhaar Verification */}
+                <AadhaarVerificationCard />
               </div>
             )}
 
@@ -699,8 +702,6 @@ export function ProfilePage() {
                     </p>
                   )}
                 </GlassCard>
-
-                <PlayerInvitationsCard />
               </div>
             )}
 

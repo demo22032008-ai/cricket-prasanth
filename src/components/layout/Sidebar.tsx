@@ -23,13 +23,14 @@ const mainNavItems = [
   { label: 'Home', to: '/', icon: Home },
   { label: 'Players', to: '/players', icon: Users },
   { label: 'Teams', to: '/teams', icon: Trophy },
+  { label: 'Tournaments', to: '/tournaments', icon: Trophy },
   { label: 'About', to: '/about', icon: Info },
   { label: 'Terms and Conditions', to: '/terms', icon: FileText },
   { label: 'Profile', to: '/profile', icon: User },
 ];
 
 export function Sidebar({ open, onClose }: SidebarProps) {
-  const { user, profile, isAdmin, isTeamLeader, logout } = useAuth();
+  const { user, profile, isProAdmin, isAdmin, isTeamLeader, logout } = useAuth();
   const navigate = useNavigate();
 
   const handleLogout = async () => {
@@ -73,7 +74,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             );
           })}
 
-          {isTeamLeader && (
+          {isTeamLeader && !isAdmin && (
             <NavLink to="/teams" onClick={onClose} className={navLinkClass}>
               <Shield className="h-4 w-4 shrink-0 text-teal-500" />
               <span>Team Leader Panel</span>
@@ -84,6 +85,13 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             <NavLink to="/admin" onClick={onClose} className={navLinkClass}>
               <Shield className="h-4 w-4 shrink-0 text-emerald-500" />
               <span>Admin Panel</span>
+            </NavLink>
+          )}
+
+          {isProAdmin && (
+            <NavLink to="/pro-admin" onClick={onClose} className={navLinkClass}>
+              <Shield className="h-4 w-4 shrink-0 text-teal-500" />
+              <span>Pro Admin Panel</span>
             </NavLink>
           )}
         </nav>

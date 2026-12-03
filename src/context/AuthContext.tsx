@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -49,6 +50,7 @@ function toPublicPlayerPayload(profile: UserProfile): PublicPlayerProfile {
     battingStyle: profile.battingStyle ?? '',
     bowlingStyle: profile.bowlingStyle ?? '',
     verificationStatus: profile.verificationStatus,
+    isActive: profile.isActive ?? true,
     updatedAt: serverTimestamp(),
   };
 }
@@ -57,10 +59,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [claimRole, setClaimRole] = useState<UserRole>('user');
+  const [isProAdmin, setIsProAdmin] = useState<boolean>(false);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [isAadhaarVerifier, setIsAadhaarVerifier] = useState<boolean>(false);
   const [isTeamLeader, setIsTeamLeader] = useState<boolean>(false);
   const [claimPermissions, setClaimPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
+  const refreshedUidRef = useRef<string | null>(null);
 
   const loadTokenClaims = useCallback(async (firebaseUser: FirebaseUser, forceRefresh = false) => {
     try {
@@ -70,22 +75,32 @@ export function AuthProvider({ children }: AuthProviderProps) {
         ? (tokenResult.claims.permissions as string[])
         : [];
 
+      const proAdminCheck =
+        rawRole === 'pro_admin' || tokenResult.claims.isProAdmin === true;
       const adminCheck =
         rawRole === 'admin' ||
-        rawRole === 'pro_admin' ||
         rawRole === 'verification_admin' ||
         rawRole === 'tournament_admin' ||
-        rawPerms.length > 0;
-
+        proAdminCheck;
+      const aadhaarVerifierCheck =
+        rawRole === 'admin' ||
+        tokenResult.claims.canVerifyAadhaar === true ||
+        rawPerms.includes('aadhaar.verify');
       const leaderCheck =
         rawRole === 'team_leader' || tokenResult.claims.isTeamLeader === true;
 
+      setIsProAdmin(proAdminCheck);
       setIsAdmin(adminCheck);
+      setIsAadhaarVerifier(aadhaarVerifierCheck);
       setIsTeamLeader(leaderCheck);
       setClaimPermissions(rawPerms);
-      setClaimRole(adminCheck ? 'admin' : leaderCheck ? 'team_leader' : 'user');
+      setClaimRole(
+        proAdminCheck ? 'pro_admin' : adminCheck ? 'admin' : leaderCheck ? 'team_leader' : 'user'
+      );
     } catch {
+      setIsProAdmin(false);
       setIsAdmin(false);
+      setIsAadhaarVerifier(false);
       setIsTeamLeader(false);
       setClaimPermissions([]);
       setClaimRole('user');
@@ -117,7 +132,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           email: firebaseUser.email ?? '',
           photoURL: firebaseUser.photoURL ?? null,
           role: 'user',
-          verificationStatus: 'not_requested',
+          verificationStatus: 'not_verified',
         };
       }
 
@@ -135,7 +150,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
         email: firebaseUser.email ?? '',
         photoURL: firebaseUser.photoURL ?? null,
         role: 'user',
-        verificationStatus: 'not_requested',
+        isActive: true,
+        verificationStatus: 'not_verified',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -156,10 +172,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
     const unsubscribe = onIdTokenChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
       if (firebaseUser) {
+        const shouldForceRefresh = refreshedUidRef.current !== firebaseUser.uid;
+        refreshedUidRef.current = firebaseUser.uid;
         try {
           const [loadedProfile] = await Promise.all([
             ensureUserDocument(firebaseUser),
-            loadTokenClaims(firebaseUser),
+            loadTokenClaims(firebaseUser, shouldForceRefresh),
           ]);
           setProfile(loadedProfile);
         } catch (err) {
@@ -167,8 +185,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
           setProfile(null);
         }
       } else {
+        refreshedUidRef.current = null;
         setProfile(null);
         setClaimRole('user');
+        setIsProAdmin(false);
         setIsAdmin(false);
         setIsTeamLeader(false);
         setClaimPermissions([]);
@@ -222,7 +242,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
         email,
         photoURL: credential.user.photoURL ?? null,
         role: 'user',
-        verificationStatus: 'not_requested',
+        isActive: true,
+        verificationStatus: 'not_verified',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -242,6 +263,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     await signOut(auth);
     setProfile(null);
     setClaimRole('user');
+    setIsProAdmin(false);
     setIsAdmin(false);
     setIsTeamLeader(false);
     setClaimPermissions([]);
@@ -313,8 +335,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   );
 
   const hasPermission = useCallback(
-    (permission: string) => isAdmin || claimPermissions.includes(permission),
-    [isAdmin, claimPermissions]
+    (permission: string) => isProAdmin || isAdmin || claimPermissions.includes(permission),
+    [isProAdmin, isAdmin, claimPermissions]
   );
 
   const value = useMemo<AuthContextValue>(
@@ -324,7 +346,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       loading,
       isFirebaseConfigured,
       claimRole,
+      isProAdmin,
       isAdmin,
+      isAadhaarVerifier,
       isTeamLeader,
       hasPermission,
       refreshClaims,
@@ -339,7 +363,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       profile,
       loading,
       claimRole,
+      isProAdmin,
       isAdmin,
+      isAadhaarVerifier,
       isTeamLeader,
       hasPermission,
       refreshClaims,

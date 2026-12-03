@@ -14,7 +14,7 @@ interface NavbarProps {
 }
 
 export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarProps) {
-  const { user, profile, isAdmin, isTeamLeader, logout } = useAuth();
+  const { user, profile, isProAdmin, isAdmin, isTeamLeader, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -25,7 +25,7 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
   };
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
-    `text-sm font-medium transition-colors ${
+    `whitespace-nowrap text-sm font-medium transition-colors ${
       isActive
         ? 'text-emerald-600 dark:text-emerald-400'
         : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
@@ -59,7 +59,7 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
         </div>
 
         {/* Desktop navigation */}
-        <nav className="hidden items-center gap-6 lg:flex">
+        <nav className="hidden items-center gap-4 lg:flex xl:gap-5">
           <NavLink to="/" className={navLinkClass}>
             Home
           </NavLink>
@@ -69,11 +69,14 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
           <NavLink to="/teams" className={navLinkClass}>
             Teams
           </NavLink>
+          <NavLink to="/tournaments" className={navLinkClass}>
+            Tournaments
+          </NavLink>
           <NavLink to="/about" className={navLinkClass}>
             About
           </NavLink>
           <NavLink to="/terms" className={navLinkClass}>
-            Terms and Conditions
+            Terms
           </NavLink>
           {user && (
             <NavLink to="/profile" className={navLinkClass}>
@@ -82,12 +85,17 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
           )}
           {isAdmin && (
             <NavLink to="/admin" className={navLinkClass}>
-              Admin Panel
+              Admin
             </NavLink>
           )}
-          {isTeamLeader && (
+          {isProAdmin && (
+            <NavLink to="/pro-admin" className={navLinkClass}>
+              Pro Admin
+            </NavLink>
+          )}
+          {isTeamLeader && !isAdmin && (
             <NavLink to="/teams" className={navLinkClass}>
-              Team Leader Panel
+              Leader
             </NavLink>
           )}
         </nav>
@@ -118,7 +126,7 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
                     {profile?.displayName ?? user.displayName ?? 'Player'}
                   </span>
                   <span className="text-[10px] text-emerald-600 dark:text-emerald-400 leading-tight">
-                    {isAdmin ? 'Admin' : isTeamLeader ? 'Team Leader' : 'User'}
+                    {isProAdmin ? 'Pro Admin' : isAdmin ? 'Admin' : isTeamLeader ? 'Team Leader' : 'User'}
                   </span>
                 </div>
               </Link>
@@ -183,6 +191,9 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
               <NavLink to="/teams" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
                 Teams
               </NavLink>
+              <NavLink to="/tournaments" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+                Tournaments
+              </NavLink>
               <NavLink to="/about" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200">
                 About
               </NavLink>
@@ -199,7 +210,12 @@ export function Navbar({ onToggleSidebar, showSidebarToggle = false }: NavbarPro
                   Admin Panel
                 </NavLink>
               )}
-              {isTeamLeader && (
+              {isProAdmin && (
+                <NavLink to="/pro-admin" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-semibold text-teal-600 dark:text-teal-400">
+                  Pro Admin Panel
+                </NavLink>
+              )}
+              {isTeamLeader && !isAdmin && (
                 <NavLink to="/teams" onClick={() => setMobileMenuOpen(false)} className="rounded-xl px-3 py-2 text-sm font-semibold text-teal-600 dark:text-teal-400">
                   Team Leader Panel
                 </NavLink>

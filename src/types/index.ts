@@ -1,9 +1,16 @@
 import type { User as FirebaseUser } from 'firebase/auth';
 
-export type UserRole = 'user' | 'team_leader' | 'admin';
+export type UserRole = 'user' | 'team_leader' | 'admin' | 'pro_admin';
 
 export type VerificationStatus =
+  | 'not_verified'
   | 'not_requested'
+  | 'pending'
+  | 'verified'
+  | 'rejected';
+
+export type AadhaarVerificationStatus =
+  | 'not_submitted'
   | 'pending'
   | 'under_review'
   | 'verified'
@@ -25,9 +32,14 @@ export interface UserProfile {
   photoURL?: string | null;
   photoPublicId?: string | null;
   role: UserRole;
+  canVerifyAadhaar?: boolean;
   isTeamLeader?: boolean;
+  isActive?: boolean;
   verificationStatus: VerificationStatus;
-  eligibleForTeamRegistration?: boolean;
+  verificationNote?: string;
+  aadhaarStatus?: AadhaarVerificationStatus;
+  aadhaarLast4?: string;
+  aadhaarPrivateNote?: string;
   dateOfBirth?: string;
   phoneNumber?: string;
   hometown?: string;
@@ -51,6 +63,10 @@ export interface PublicPlayerProfile {
   cricketRoles?: CricketRole[];
   battingStyle?: string;
   bowlingStyle?: string;
+  teamId?: string | null;
+  teamName?: string | null;
+  isAdminCreated?: boolean;
+  isActive?: boolean;
   verificationStatus: VerificationStatus;
   updatedAt?: unknown;
 }
@@ -68,61 +84,6 @@ export interface EditableProfileFields {
   bowlingStyle?: string;
 }
 
-export interface VerificationHistoryEntry {
-  status: VerificationStatus;
-  actorUid: string;
-  actorEmail?: string;
-  note?: string;
-  timestamp: string;
-}
-
-export interface VerificationRequest {
-  id: string;
-  uid: string;
-  playerId: string;
-  displayName: string;
-  email: string;
-  phoneNumber: string;
-  dateOfBirth: string;
-  photoURL?: string | null;
-  hometown: string;
-  cricketRoles: CricketRole[];
-  battingStyle: string;
-  bowlingStyle: string;
-  notes?: string;
-  status: VerificationStatus;
-  rejectionReason?: string;
-  reviewedBy?: string;
-  reviewerEmail?: string;
-  submittedAt?: unknown;
-  reviewedAt?: unknown;
-  history?: VerificationHistoryEntry[];
-}
-
-export interface VerifiedPlayerRecord {
-  uid: string;
-  playerId: string;
-  displayName: string;
-  photoURL?: string | null;
-  hometown?: string;
-  cricketRoles?: CricketRole[];
-  battingStyle?: string;
-  bowlingStyle?: string;
-}
-
-export interface TeamLeaderRequest {
-  id: string;
-  uid: string;
-  playerId: string;
-  displayName: string;
-  email: string;
-  town: string;
-  reason: string;
-  status: 'pending' | 'approved' | 'rejected';
-  reviewNote?: string;
-  createdAt?: unknown;
-}
-
 export interface TeamRosterMember {
   uid: string;
   playerId: string;
@@ -130,50 +91,106 @@ export interface TeamRosterMember {
   photoURL?: string | null;
   hometown?: string;
   cricketRoles?: CricketRole[];
+  isAdminCreated?: boolean;
+  verificationStatus?: VerificationStatus;
   joinedAt: string;
 }
-
-export type TeamRegistrationStatus = 'draft' | 'pending_review' | 'approved' | 'rejected';
 
 export interface CricketTeam {
   id: string;
   name: string;
   town: string;
+  description?: string;
   logoURL?: string | null;
-  logoPublicId?: string | null;
   leaderUid: string;
   leaderPlayerId: string;
   leaderName: string;
   roster: TeamRosterMember[];
   rosterUids: string[];
-  registrationStatus: TeamRegistrationStatus;
+  verificationStatus: VerificationStatus;
+  verificationNote?: string;
+  aadhaarStatus?: AadhaarVerificationStatus;
+  aadhaarLast4?: string;
+  aadhaarPrivateNote?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
 
-export interface TeamInvitation {
-  id: string;
+export type TournamentFormat = 'Knockout' | 'League' | 'Friendly';
+
+export type TournamentStatus =
+  | 'Draft'
+  | 'Upcoming'
+  | 'Registration Open'
+  | 'Registration Closed'
+  | 'Under Review'
+  | 'Teams Confirmed'
+  | 'Completed'
+  | 'Cancelled';
+
+export interface Tournament {
+  tournamentId: string;
+  tournamentName: string;
+  description: string;
+  bannerUrl?: string | null;
+  location: string;
+  format: TournamentFormat;
+  maxTeams: number;
+  minPlayers: number;
+  maxPlayers: number;
+  registrationOpenAt: string;
+  registrationCloseAt: string;
+  teamVerificationDeadline: string;
+  finalRosterDeadline: string;
+  rosterLockAt: string;
+  tournamentStartDate: string;
+  tournamentEndDate: string;
+  requireVerifiedTeam: boolean;
+  requireVerifiedPlayers: boolean;
+  eligibilityNotes?: string;
+  status: TournamentStatus;
+  isPublished: boolean;
+  registeredTeamsCount: number;
+  registeredPlayerUids?: string[];
+  registrationLocked: boolean;
+  rosterLocked: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+}
+
+export type ApplicationStatus =
+  | 'Draft'
+  | 'Submitted'
+  | 'Under Review'
+  | 'Approved'
+  | 'Rejected'
+  | 'Withdrawn'
+  | 'Disqualified';
+
+export interface TournamentApplication {
+  applicationId: string;
+  tournamentId: string;
+  tournamentName: string;
   teamId: string;
   teamName: string;
   teamTown: string;
   teamLogoURL?: string | null;
+  teamVerificationStatus: VerificationStatus;
   leaderUid: string;
   leaderName: string;
-  targetUid: string;
-  targetPlayerId: string;
-  targetName: string;
-  targetPhotoURL?: string | null;
-  status: 'pending' | 'accepted' | 'declined';
-  createdAt?: unknown;
+  roster: TeamRosterMember[];
+  rosterUids: string[];
+  eligibilityPassed: boolean;
+  status: ApplicationStatus;
+  rejectionReason?: string;
+  submittedAt?: unknown;
 }
 
-export interface AuditLogEntry {
-  id: string;
-  action: string;
-  actorEmail?: string;
-  targetUid?: string;
-  details?: Record<string, unknown>;
-  createdAt?: string | null;
+export interface SiteConfig {
+  websiteName: string;
+  welcomeMessage: string;
+  aboutText: string;
+  termsText: string;
 }
 
 export interface AuthContextValue {
@@ -182,7 +199,9 @@ export interface AuthContextValue {
   loading: boolean;
   isFirebaseConfigured: boolean;
   claimRole: UserRole;
+  isProAdmin: boolean;
   isAdmin: boolean;
+  isAadhaarVerifier: boolean;
   isTeamLeader: boolean;
   hasPermission: (permission: string) => boolean;
   refreshClaims: () => Promise<void>;

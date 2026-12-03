@@ -33,10 +33,26 @@ function GoogleIcon() {
 }
 
 export function LoginPage() {
-  const { user, loading, login, loginWithGoogle, isFirebaseConfigured } = useAuth();
+  const {
+    user,
+    loading,
+    isProAdmin,
+    isAdmin,
+    isTeamLeader,
+    login,
+    loginWithGoogle,
+    isFirebaseConfigured,
+  } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const from = (location.state as { from?: string } | null)?.from ?? '/profile';
+  const defaultTarget = isProAdmin
+    ? '/pro-admin'
+    : isAdmin
+      ? '/admin'
+      : isTeamLeader
+        ? '/teams'
+        : '/profile';
+  const from = (location.state as { from?: string } | null)?.from ?? defaultTarget;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
