@@ -295,6 +295,33 @@ export function AadhaarVerificationCard() {
     }
   };
 
+  if (status === 'verified') {
+    return (
+      <GlassCard className="p-5 sm:p-6" glow="emerald">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500">
+              <BadgeCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                Private Aadhaar Identity
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Aadhaar verification completed.
+              </p>
+            </div>
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-400/45 dark:bg-emerald-500/20 dark:text-emerald-300">
+            <BadgeCheck className="h-3.5 w-3.5" />
+            <span>Verified</span>
+          </span>
+        </div>
+      </GlassCard>
+    );
+  }
+
   return (
     <GlassCard className="p-5 sm:p-6 space-y-4" glow="blue">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4 dark:border-white/10">
@@ -305,7 +332,7 @@ export function AadhaarVerificationCard() {
               Optional Aadhaar Identity Verification
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Private only — never shown on public profiles, teams, or tournaments.
+              Private only — accessible exclusively to you and authorized Verification Admins.
             </p>
           </div>
         </div>
@@ -318,37 +345,10 @@ export function AadhaarVerificationCard() {
         </span>
       </div>
 
-      {/* Unified User + Aadhaar Status Overview */}
-      <div className="grid gap-3 text-xs sm:grid-cols-2">
-        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/[0.02]">
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">User Verification Status</p>
-          <p className="mt-1 font-semibold capitalize text-slate-900 dark:text-white">
-            {(profile?.verificationStatus ?? 'not_verified').replace(/_/g, ' ')}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/[0.02]">
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Aadhaar Verification Status
-          </p>
-          <p className="mt-1 font-semibold text-slate-900 dark:text-white">{badge.label}</p>
-        </div>
-      </div>
-
       {!canSubmit && (
-        <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3 text-xs text-emerald-800 dark:text-emerald-200">
-          {status === 'verified'
-            ? 'Your profile and Aadhaar verification are both verified. Document upload is disabled.'
-            : 'Your Aadhaar verification submission is under review and locked while pending.'}
+        <div className="rounded-xl border border-blue-400/30 bg-blue-500/10 p-3 text-xs text-blue-800 dark:text-blue-200">
+          Your Aadhaar verification submission is currently under review. Document upload is disabled until review completes.
         </div>
-      )}
-
-      {profile?.aadhaarLast4 && (
-        <p className="text-xs text-slate-600 dark:text-slate-300">
-          Submitted Reference:{' '}
-          <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-            XXXX-XXXX-{profile.aadhaarLast4}
-          </span>
-        </p>
       )}
 
       {profile?.aadhaarPrivateNote &&

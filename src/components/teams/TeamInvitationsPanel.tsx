@@ -40,27 +40,29 @@ export function TeamInvitationsPanel({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!db || !user) return;
+    if (!db || !user?.uid) return;
 
     const unsubInv = onSnapshot(
       query(collection(db, 'teamInvitations'), where('playerUid', '==', user.uid)),
       (snap) => {
         setInvitations(snap.docs.map((d) => d.data() as TeamInvitation));
-      }
+      },
+      () => {}
     );
 
     const unsubReq = onSnapshot(
       query(collection(db, 'teamMembershipRequests'), where('playerUid', '==', user.uid)),
       (snap) => {
         setChangeRequests(snap.docs.map((d) => d.data() as TeamMembershipChangeRequest));
-      }
+      },
+      () => {}
     );
 
     return () => {
       unsubInv();
       unsubReq();
     };
-  }, [user]);
+  }, [user?.uid]);
 
   if (!user) return null;
 

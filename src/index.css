@@ -21,12 +21,12 @@
   }
 
   html.dark body {
-    background-color: #050b14;
-    color: #f1f5f9;
+    background-color: #020B16;
+    color: #F4F8FF;
     background-image:
-      radial-gradient(circle at 15% 15%, rgba(16, 185, 129, 0.14), transparent 38%),
-      radial-gradient(circle at 85% 20%, rgba(20, 184, 166, 0.12), transparent 36%),
-      radial-gradient(circle at 50% 85%, rgba(59, 130, 246, 0.12), transparent 45%);
+      radial-gradient(circle at 15% 12%, rgba(0, 230, 160, 0.14), transparent 38%),
+      radial-gradient(circle at 86% 18%, rgba(0, 255, 195, 0.10), transparent 36%),
+      radial-gradient(circle at 50% 88%, rgba(11, 27, 48, 0.75), transparent 55%);
     background-attachment: fixed;
   }
 
@@ -72,4 +72,13 @@ html.light .bg-pitch-grid {
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
 }

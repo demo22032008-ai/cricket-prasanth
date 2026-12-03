@@ -37,11 +37,33 @@ type TournamentStatus =
 type ApplicationStatus =
   | 'Draft'
   | 'Submitted'
+  | 'Payment Pending'
+  | 'Payment Under Review'
+  | 'Payment Verified'
+  | 'Roster Under Review'
   | 'Under Review'
   | 'Approved'
   | 'Rejected'
+  | 'Resubmission Required'
   | 'Withdrawn'
   | 'Disqualified';
+
+const ACTIVE_APP_STATUSES = new Set([
+  'Submitted',
+  'Payment Pending',
+  'Payment Under Review',
+  'Payment Verified',
+  'Roster Under Review',
+  'Under Review',
+  'Approved',
+]);
+
+function generateRegistrationReferenceId(tournamentId: string, teamId: string): string {
+  const tPart = tournamentId.replace(/[^A-Z0-9]/gi, '').slice(-5).toUpperCase() || 'TOUR';
+  const teamPart = teamId.replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase() || 'TEAM';
+  const suffix = Math.random().toString(36).substring(2, 6).toUpperCase();
+  return `REG-${tPart}-${teamPart}-${suffix}`;
+}
 
 function isCallerProAdmin(token: admin.auth.DecodedIdToken): boolean {
   return token.role === 'pro_admin' || token.isProAdmin === true;
@@ -732,6 +754,8 @@ export const proAdminUpsertTournament = onCall(async (request) => {
     requireVerifiedTeam?: boolean;
     requireVerifiedPlayers?: boolean;
     eligibilityNotes?: string;
+    termsText?: string;
+    termsVersion?: string;
     status?: TournamentStatus;
     isPublished?: boolean;
   };
@@ -806,6 +830,11 @@ export const proAdminUpsertTournament = onCall(async (request) => {
     requireVerifiedPlayers: Boolean(data.requireVerifiedPlayers),
     eligibilityNotes:
       typeof data.eligibilityNotes === 'string' ? data.eligibilityNotes.trim() : '',
+    termsText: typeof data.termsText === 'string' ? data.termsText.trim() : '',
+    termsVersion:
+      typeof data.termsVersion === 'string' && data.termsVersion.trim()
+        ? data.termsVersion.trim()
+        : 'v1',
     status: (data.status ?? 'Draft') as TournamentStatus,
     isPublished: Boolean(data.isPublished),
     updatedAt: now,
@@ -897,7 +926,15 @@ export const proAdminSetTournamentState = onCall(async (request) => {
     const appsSnap = await db
       .collection('tournamentApplications')
       .where('tournamentId', '==', tournamentId)
-      .where('status', 'in', ['Submitted', 'Under Review', 'Approved'])
+      .where('status', 'in', [
+        'Submitted',
+        'Payment Pending',
+        'Payment Under Review',
+        'Payment Verified',
+        'Roster Under Review',
+        'Under Review',
+        'Approved',
+      ])
       .get();
     await Promise.allSettled(
       appsSnap.docs.map((appDoc) =>
@@ -910,6 +947,7 @@ export const proAdminSetTournamentState = onCall(async (request) => {
               ? `${tData.tournamentName} has been cancelled by Pro Admin.`
               : `${tData.tournamentName} has been unpublished by Pro Admin.`,
           accent: 'blue',
+          link: `/tournaments/${tournamentId}`,
           read: false,
           createdAt: admin.firestore.FieldValue.serverTimestamp(),
         })
@@ -934,29 +972,99 @@ export const proAdminSetTournamentState = onCall(async (request) => {
  */
 export const applyTeamToTournament = onCall(async (request) => {
   const actorUid = assertTeamLeader(request.auth);
-  const { tournamentId, teamId, rosterPlayerIds } = (request.data ?? {}) as {
+  const {
+    tournamentId,
+    teamId,
+    rosterPlayerIds,
+    captainPlayerId,
+    viceCaptainPlayerId,
+    acceptedTerms,
+    acceptedTermsVersion,
+    transactionId,
+    payerName,
+    screenshotStoragePath,
+    screenshotDataUrl,
+    paymentConfirmed,
+  } = (request.data ?? {}) as {
     tournamentId?: string;
     teamId?: string;
     rosterPlayerIds?: string[];
+    captainPlayerId?: string;
+    viceCaptainPlayerId?: string;
+    acceptedTerms?: boolean;
+    acceptedTermsVersion?: string;
+    transactionId?: string;
+    payerName?: string;
+    screenshotStoragePath?: string | null;
+    screenshotDataUrl?: string | null;
+    paymentConfirmed?: boolean;
   };
 
   if (!tournamentId || !teamId) {
     throw new HttpsError('invalid-argument', 'tournamentId and teamId are required.');
   }
+  if (!acceptedTerms) {
+    throw new HttpsError(
+      'invalid-argument',
+      'You must accept all tournament terms and conditions before submitting.'
+    );
+  }
 
+  const appDocId = `${tournamentId}_${teamId}`;
   const tournamentRef = db.collection('tournaments').doc(tournamentId);
   const teamRef = db.collection('teams').doc(teamId);
+  const actorUserRef = db.collection('users').doc(actorUid);
+  const appRef = db.collection('tournamentApplications').doc(appDocId);
+  const payRef = db.collection('tournamentPayments').doc(appDocId);
+  const cleanTxId = typeof transactionId === 'string' ? normalizeTransactionId(transactionId) : '';
+  const usedTxRef = cleanTxId ? db.collection('usedTransactionIds').doc(cleanTxId) : null;
 
   const result = await db.runTransaction(async (tx) => {
-    const [tSnap, teamSnap] = await Promise.all([tx.get(tournamentRef), tx.get(teamRef)]);
+    const reads: Promise<FirebaseFirestore.DocumentSnapshot>[] = [
+      tx.get(tournamentRef),
+      tx.get(teamRef),
+      tx.get(actorUserRef),
+      tx.get(appRef),
+      tx.get(payRef),
+    ];
+    if (usedTxRef) reads.push(tx.get(usedTxRef));
+
+    const [tSnap, teamSnap, actorSnap, existingAppSnap, existingPaySnap, usedTxSnap] =
+      await Promise.all(reads);
+
+    const activeAppsSnap = await tx.get(
+      db.collection('tournamentApplications').where('tournamentId', '==', tournamentId)
+    );
+
     if (!tSnap.exists) throw new HttpsError('not-found', 'Tournament not found.');
     if (!teamSnap.exists) throw new HttpsError('not-found', 'Team not found.');
 
     const t = tSnap.data()!;
     const team = teamSnap.data()!;
+    const actorData = actorSnap.exists ? actorSnap.data()! : null;
+
+    if (
+      actorData &&
+      actorData.role !== 'team_leader' &&
+      actorData.role !== 'pro_admin' &&
+      actorData.role !== 'admin' &&
+      !isCallerAdmin(request.auth!.token)
+    ) {
+      throw new HttpsError(
+        'permission-denied',
+        'Only approved Team Leaders can submit tournament applications.'
+      );
+    }
 
     if (team.leaderUid !== actorUid && !isCallerAdmin(request.auth!.token)) {
-      throw new HttpsError('permission-denied', 'You can only apply with your assigned team.');
+      throw new HttpsError('permission-denied', 'You can only apply with your owned team.');
+    }
+
+    if (existingAppSnap.exists && ACTIVE_APP_STATUSES.has(String(existingAppSnap.data()!.status))) {
+      throw new HttpsError(
+        'already-exists',
+        'Your team already has an active application for this tournament.'
+      );
     }
 
     const nowMs = Date.now();
@@ -964,7 +1072,12 @@ export const applyTeamToTournament = onCall(async (request) => {
     const closeMs = Date.parse(t.registrationCloseAt);
     const lockMs = Date.parse(t.rosterLockAt);
 
-    if (!t.isPublished || t.status === 'Draft' || t.status === 'Cancelled') {
+    if (
+      !t.isPublished ||
+      t.status === 'Draft' ||
+      t.status === 'Cancelled' ||
+      t.status === 'Completed'
+    ) {
       throw new HttpsError('failed-precondition', 'This tournament is not open for applications.');
     }
     if (nowMs < openMs) {
@@ -984,36 +1097,19 @@ export const applyTeamToTournament = onCall(async (request) => {
       throw new HttpsError('failed-precondition', 'Tournament roster deadline is locked.');
     }
     if (t.registeredTeamsCount >= t.maxTeams) {
-      throw new HttpsError('failed-precondition', 'Maximum team slots have been filled.');
+      throw new HttpsError('failed-precondition', 'Maximum team capacity has been reached.');
     }
-    if (team.teamStatus === 'Suspended') {
-      throw new HttpsError('failed-precondition', 'Suspended teams cannot register for tournaments.');
+    if (team.teamStatus === 'Suspended' || (team.teamStatus !== 'Active' && team.teamStatus !== 'Verified')) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Your team must be Active/Verified before applying to tournaments.'
+      );
     }
     if (!isPaymentApproved(team.paymentStatus)) {
       throw new HttpsError(
         'failed-precondition',
         'Team creation payment must be approved by Admin before applying for a tournament.'
       );
-    }
-    const feeInr = Number(t.registrationFeeInr ?? 0);
-    let tourPaymentStatus: ManualPaymentStatus = feeInr > 0 ? 'not_paid' : 'approved';
-    let tourPaymentId = '';
-    if (feeInr > 0) {
-      const tourPaySnap = await tx.get(
-        db
-          .collection('tournamentPayments')
-          .where('tournamentId', '==', tournamentId)
-          .where('teamId', '==', teamId)
-          .limit(1)
-      );
-      if (tourPaySnap.empty || !isPaymentApproved(tourPaySnap.docs[0].data().status)) {
-        throw new HttpsError(
-          'failed-precondition',
-          'Tournament registration fee payment must be approved by the Tournament Organizer before submitting your application.'
-        );
-      }
-      tourPaymentStatus = 'approved';
-      tourPaymentId = tourPaySnap.docs[0].id;
     }
     if (
       t.gameCategory &&
@@ -1033,10 +1129,23 @@ export const applyTeamToTournament = onCall(async (request) => {
     }
 
     const fullRoster = Array.isArray(team.roster) ? team.roster : [];
+    const requestedIds = Array.isArray(rosterPlayerIds) ? rosterPlayerIds : [];
+    const uniqueRequestedIds = Array.from(new Set(requestedIds.filter(Boolean)));
+    if (uniqueRequestedIds.length !== requestedIds.length) {
+      throw new HttpsError('invalid-argument', 'Duplicate player IDs are not allowed in squad selection.');
+    }
+
     const selectedRoster =
-      Array.isArray(rosterPlayerIds) && rosterPlayerIds.length > 0
-        ? fullRoster.filter((m: { playerId: string }) => rosterPlayerIds.includes(m.playerId))
+      uniqueRequestedIds.length > 0
+        ? fullRoster.filter((m: { playerId: string }) => uniqueRequestedIds.includes(m.playerId))
         : fullRoster;
+
+    if (selectedRoster.length !== uniqueRequestedIds.length && uniqueRequestedIds.length > 0) {
+      throw new HttpsError(
+        'invalid-argument',
+        'All selected players must belong to this team’s verified roster.'
+      );
+    }
 
     if (selectedRoster.length < t.minPlayers) {
       throw new HttpsError(
@@ -1063,25 +1172,40 @@ export const applyTeamToTournament = onCall(async (request) => {
       }
     }
 
-    const activeAppsSnap = await tx.get(
-      db
-        .collection('tournamentApplications')
-        .where('tournamentId', '==', tournamentId)
-        .where('status', 'in', ['Submitted', 'Under Review', 'Approved'])
-    );
-
     const selectedUids = selectedRoster.map((m: { uid: string }) => m.uid);
-    const conflictNames: string[] = [];
+    if (new Set(selectedUids).size !== selectedUids.length) {
+      throw new HttpsError('invalid-argument', 'Duplicate player accounts detected in squad.');
+    }
 
-    for (const appDoc of activeAppsSnap.docs) {
-      const appData = appDoc.data();
-      if (appData.teamId === teamId) {
+    const captainMember = captainPlayerId
+      ? selectedRoster.find((m: { playerId: string }) => m.playerId === captainPlayerId)
+      : selectedRoster.find((m: { uid: string }) => m.uid === team.leaderUid) ?? selectedRoster[0];
+    if (!captainMember) {
+      throw new HttpsError('invalid-argument', 'Selected Captain must be part of the squad.');
+    }
+    const viceCaptainMember = viceCaptainPlayerId
+      ? selectedRoster.find((m: { playerId: string }) => m.playerId === viceCaptainPlayerId)
+      : null;
+    if (viceCaptainPlayerId && !viceCaptainMember) {
+      throw new HttpsError('invalid-argument', 'Selected Vice-Captain must be part of the squad.');
+    }
+    if (viceCaptainMember && viceCaptainMember.playerId === captainMember.playerId) {
+      throw new HttpsError('invalid-argument', 'Captain and Vice-Captain must be different players.');
+    }
+
+    const conflictNames: string[] = [];
+    for (const otherAppDoc of activeAppsSnap.docs) {
+      const otherData = otherAppDoc.data();
+      if (!ACTIVE_APP_STATUSES.has(String(otherData.status))) continue;
+      if (otherData.teamId === teamId) {
         throw new HttpsError(
           'already-exists',
           'Your team already has an active application for this tournament.'
         );
       }
-      const otherUids = Array.isArray(appData.rosterUids) ? (appData.rosterUids as string[]) : [];
+      const otherUids = Array.isArray(otherData.rosterUids)
+        ? (otherData.rosterUids as string[])
+        : [];
       for (const m of selectedRoster as Array<{ uid: string; displayName: string }>) {
         if (otherUids.includes(m.uid) && !conflictNames.includes(m.displayName)) {
           conflictNames.push(m.displayName);
@@ -1096,9 +1220,99 @@ export const applyTeamToTournament = onCall(async (request) => {
       );
     }
 
-    const appRef = db.collection('tournamentApplications').doc();
+    const feeInr = Math.max(0, Number(t.registrationFeeInr ?? 0));
+    const existingPay = existingPaySnap.exists ? existingPaySnap.data()! : null;
+    let tourPaymentStatus: ManualPaymentStatus = feeInr > 0 ? 'not_paid' : 'approved';
+    let tourPaymentId = feeInr > 0 ? appDocId : '';
+    let finalTxId = existingPay?.transactionId ?? '';
+    let finalPayerName = existingPay?.payerName ?? '';
+    let appStatus: ApplicationStatus = 'Submitted';
+
+    const nowServer = admin.firestore.FieldValue.serverTimestamp();
+    const submittedIso = new Date().toISOString();
+
+    if (feeInr > 0) {
+      if (existingPay && isPaymentApproved(existingPay.status)) {
+        tourPaymentStatus = 'approved';
+        appStatus = 'Payment Verified';
+      } else if (cleanTxId && (screenshotStoragePath || screenshotDataUrl) && paymentConfirmed) {
+        if (!t.paymentQrUrl) {
+          throw new HttpsError(
+            'failed-precondition',
+            'Tournament organizer has not uploaded a payment QR code yet.'
+          );
+        }
+        if (t.paymentDeadlineAt && nowMs > Date.parse(String(t.paymentDeadlineAt))) {
+          throw new HttpsError('failed-precondition', 'Tournament payment deadline has passed.');
+        }
+        if (cleanTxId.length < 6) {
+          throw new HttpsError(
+            'invalid-argument',
+            'A valid UPI Transaction ID / UTR (min 6 chars) is required.'
+          );
+        }
+        if (usedTxSnap && usedTxSnap.exists) {
+          const usedData = usedTxSnap.data()!;
+          if (usedData.paymentId && usedData.paymentId !== appDocId) {
+            throw new HttpsError(
+              'already-exists',
+              'This UPI Transaction ID / UTR has already been submitted.'
+            );
+          }
+        }
+        tx.set(usedTxRef!, {
+          transactionId: cleanTxId,
+          scope: 'tournament',
+          paymentId: appDocId,
+          tournamentId,
+          teamId,
+          submittedByUid: actorUid,
+          createdAt: nowServer,
+        });
+        tx.set(
+          payRef,
+          {
+            paymentId: appDocId,
+            tournamentId,
+            tournamentName: t.tournamentName ?? '',
+            teamId,
+            teamName: team.name ?? '',
+            leaderUid: actorUid,
+            leaderName: team.leaderName ?? '',
+            amount: feeInr,
+            currency: 'INR',
+            transactionId: cleanTxId,
+            payerName: typeof payerName === 'string' ? payerName.trim() : '',
+            screenshotStoragePath: screenshotStoragePath ?? null,
+            screenshotDataUrl: screenshotDataUrl ?? null,
+            status: 'submitted' as ManualPaymentStatus,
+            rejectionReason: '',
+            submittedAt: submittedIso,
+            updatedAt: nowServer,
+          },
+          { merge: true }
+        );
+        tourPaymentStatus = 'submitted';
+        finalTxId = cleanTxId;
+        finalPayerName = typeof payerName === 'string' ? payerName.trim() : '';
+        appStatus = 'Payment Under Review';
+      } else if (
+        existingPay &&
+        (existingPay.status === 'submitted' || existingPay.status === 'under_review')
+      ) {
+        tourPaymentStatus = existingPay.status;
+        appStatus = 'Payment Under Review';
+      } else {
+        throw new HttpsError(
+          'failed-precondition',
+          'Please scan the tournament UPI QR code, enter your UTR number, and upload your payment screenshot.'
+        );
+      }
+    }
+
+    const acceptedTermsAt = new Date().toISOString();
     tx.set(appRef, {
-      applicationId: appRef.id,
+      applicationId: appDocId,
       tournamentId,
       tournamentName: t.tournamentName,
       teamId,
@@ -1108,18 +1322,44 @@ export const applyTeamToTournament = onCall(async (request) => {
       teamVerificationStatus: team.verificationStatus ?? 'not_verified',
       leaderUid: actorUid,
       leaderName: team.leaderName ?? '',
+      leaderPlayerId: team.leaderPlayerId ?? '',
       roster: selectedRoster,
       rosterUids: selectedUids,
+      captainPlayerId: captainMember.playerId,
+      captainName: captainMember.displayName,
+      ...(viceCaptainMember
+        ? {
+            viceCaptainPlayerId: viceCaptainMember.playerId,
+            viceCaptainName: viceCaptainMember.displayName,
+          }
+        : {}),
+      acceptedTerms: true,
+      acceptedTermsVersion: acceptedTermsVersion || t.termsVersion || 'v1',
+      acceptedTermsAt,
       eligibilityPassed: true,
       paymentStatus: tourPaymentStatus,
       ...(tourPaymentId ? { paymentId: tourPaymentId } : {}),
-      status: 'Submitted' as ApplicationStatus,
+      ...(finalTxId ? { transactionId: finalTxId } : {}),
+      ...(feeInr > 0 ? { amount: feeInr } : { amount: 0 }),
+      ...(finalPayerName ? { payerName: finalPayerName } : {}),
+      rosterLocked: false,
+      status: appStatus,
       rejectionReason: '',
-      submittedAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      submittedAt: nowServer,
+      updatedAt: nowServer,
     });
 
-    return { applicationId: appRef.id };
+    return { applicationId: appDocId, tournamentName: String(t.tournamentName), teamName: String(team.name), appStatus };
+  });
+
+  await db.collection('notifications').add({
+    uid: actorUid,
+    title: 'Tournament Application Submitted',
+    message: `${result.teamName}'s application for ${result.tournamentName} has been submitted (${result.appStatus}).`,
+    accent: 'emerald',
+    link: `/tournaments/${tournamentId}`,
+    read: false,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
   });
 
   await writeAuditLog({
@@ -1127,10 +1367,10 @@ export const applyTeamToTournament = onCall(async (request) => {
     actorEmail: request.auth?.token.email,
     action: 'TOURNAMENT_APPLICATION_SUBMITTED',
     targetId: result.applicationId,
-    details: { tournamentId, teamId },
+    details: { tournamentId, teamId, status: result.appStatus },
   });
 
-  return { success: true, applicationId: result.applicationId };
+  return { success: true, applicationId: result.applicationId, status: result.appStatus };
 });
 
 /**
@@ -1140,7 +1380,13 @@ export const proAdminReviewApplication = onCall(async (request) => {
   const actorUid = assertProAdmin(request.auth);
   const { applicationId, decision, reason, exceptionReason } = (request.data ?? {}) as {
     applicationId?: string;
-    decision?: 'Under Review' | 'Approved' | 'Rejected' | 'Disqualified';
+    decision?:
+      | 'Under Review'
+      | 'Roster Under Review'
+      | 'Approved'
+      | 'Rejected'
+      | 'Resubmission Required'
+      | 'Disqualified';
     reason?: string;
     exceptionReason?: string;
   };
@@ -1148,18 +1394,25 @@ export const proAdminReviewApplication = onCall(async (request) => {
   if (
     !applicationId ||
     (decision !== 'Under Review' &&
+      decision !== 'Roster Under Review' &&
       decision !== 'Approved' &&
       decision !== 'Rejected' &&
+      decision !== 'Resubmission Required' &&
       decision !== 'Disqualified')
   ) {
     throw new HttpsError('invalid-argument', 'Valid applicationId and decision are required.');
   }
 
   const cleanReason = typeof reason === 'string' ? reason.trim() : '';
-  if ((decision === 'Rejected' || decision === 'Disqualified') && cleanReason.length < 5) {
+  if (
+    (decision === 'Rejected' ||
+      decision === 'Resubmission Required' ||
+      decision === 'Disqualified') &&
+    cleanReason.length < 5
+  ) {
     throw new HttpsError(
       'invalid-argument',
-      'A reason (at least 5 characters) is required when rejecting or disqualifying.'
+      'A reason (at least 5 characters) is required when rejecting, requesting resubmission, or disqualifying.'
     );
   }
 
@@ -1172,7 +1425,10 @@ export const proAdminReviewApplication = onCall(async (request) => {
     const prevStatus = appData.status as ApplicationStatus;
 
     const tRef = db.collection('tournaments').doc(appData.tournamentId);
-    const tSnap = await tx.get(tRef);
+    const payRef = db
+      .collection('tournamentPayments')
+      .doc(String(appData.paymentId || `${appData.tournamentId}_${appData.teamId}`));
+    const [tSnap, paySnap] = await Promise.all([tx.get(tRef), tx.get(payRef)]);
     if (!tSnap.exists) throw new HttpsError('not-found', 'Tournament not found.');
     const tData = tSnap.data()!;
 
@@ -1181,7 +1437,22 @@ export const proAdminReviewApplication = onCall(async (request) => {
       : [];
     const appUids = Array.isArray(appData.rosterUids) ? (appData.rosterUids as string[]) : [];
 
+    let registrationReferenceId = appData.registrationReferenceId as string | undefined;
+
     if (decision === 'Approved' && prevStatus !== 'Approved') {
+      const feeInr = Math.max(0, Number(tData.registrationFeeInr ?? 0));
+      const paymentApproved =
+        feeInr === 0 ||
+        isPaymentApproved(appData.paymentStatus) ||
+        (paySnap.exists && isPaymentApproved(paySnap.data()!.status));
+
+      if (!paymentApproved) {
+        throw new HttpsError(
+          'failed-precondition',
+          'Tournament registration payment must be verified and approved before approving this application.'
+        );
+      }
+
       if (Date.now() > Date.parse(tData.teamVerificationDeadline) && !exceptionReason?.trim()) {
         throw new HttpsError(
           'failed-precondition',
@@ -1199,16 +1470,21 @@ export const proAdminReviewApplication = onCall(async (request) => {
         );
       }
 
+      registrationReferenceId =
+        registrationReferenceId ||
+        generateRegistrationReferenceId(appData.tournamentId, appData.teamId);
+
       tx.update(tRef, {
         registeredTeamsCount: admin.firestore.FieldValue.increment(1),
         registeredPlayerUids: [...existingPlayerUids, ...appUids],
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
     } else if (
-      (decision === 'Rejected' || decision === 'Disqualified') &&
+      (decision === 'Rejected' ||
+        decision === 'Disqualified' ||
+        decision === 'Resubmission Required') &&
       prevStatus === 'Approved'
     ) {
-      // Remove team & its players from approved tournament participant list
       const nextUids = existingPlayerUids.filter((u) => !appUids.includes(u));
       tx.update(tRef, {
         registeredTeamsCount: admin.firestore.FieldValue.increment(-1),
@@ -1219,30 +1495,88 @@ export const proAdminReviewApplication = onCall(async (request) => {
 
     tx.update(appRef, {
       status: decision,
+      rosterLocked: decision === 'Approved',
+      ...(registrationReferenceId ? { registrationReferenceId } : {}),
       rejectionReason: cleanReason,
       reviewedBy: actorUid,
       reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    return { appData, prevStatus };
+    return { appData, prevStatus, registrationReferenceId };
   });
+
+  const tournamentLink = `/tournaments/${info.appData.tournamentId}`;
+  const notifyWrites: Promise<unknown>[] = [];
+
+  if (info.appData.leaderUid) {
+    const title =
+      decision === 'Approved'
+        ? 'Tournament Registration Confirmed'
+        : decision === 'Resubmission Required'
+          ? 'Tournament Application Resubmission Required'
+          : decision === 'Rejected' || decision === 'Disqualified'
+            ? `Tournament Application ${decision}`
+            : 'Tournament Squad Review Update';
+    const message =
+      decision === 'Approved'
+        ? `${info.appData.teamName} is confirmed for ${info.appData.tournamentName}! Ref: ${info.registrationReferenceId}.`
+        : decision === 'Roster Under Review' || decision === 'Under Review'
+          ? `Squad review for ${info.appData.teamName} in ${info.appData.tournamentName} is ${decision}.`
+          : `${info.appData.teamName} application for ${info.appData.tournamentName}: ${decision}${cleanReason ? ` (${cleanReason})` : ''}.`;
+
+    notifyWrites.push(
+      db.collection('notifications').add({
+        uid: info.appData.leaderUid,
+        title,
+        message,
+        accent: decision === 'Approved' ? 'emerald' : 'blue',
+        link: tournamentLink,
+        read: false,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+  }
+
+  if (decision === 'Approved' && Array.isArray(info.appData.rosterUids)) {
+    for (const playerUid of info.appData.rosterUids as string[]) {
+      if (!playerUid || playerUid === info.appData.leaderUid) continue;
+      notifyWrites.push(
+        db.collection('notifications').add({
+          uid: playerUid,
+          title: 'Squad Confirmed for Tournament',
+          message: `You are confirmed on ${info.appData.teamName}'s squad for ${info.appData.tournamentName} (${info.registrationReferenceId}).`,
+          accent: 'emerald',
+          link: tournamentLink,
+          read: false,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        })
+      );
+    }
+  }
+
+  await Promise.allSettled(notifyWrites);
 
   await writeAuditLog({
     actorUid,
     actorEmail: request.auth?.token.email,
-    action: `PRO_ADMIN_APPLICATION_${decision.toUpperCase().replace(' ', '_')}`,
+    action: `PRO_ADMIN_APPLICATION_${decision.toUpperCase().replace(/\s+/g, '_')}`,
     targetId: applicationId,
     details: {
       tournamentId: info.appData.tournamentId,
       teamId: info.appData.teamId,
       previousStatus: info.prevStatus,
+      registrationReferenceId: info.registrationReferenceId ?? null,
       reason: cleanReason,
       exceptionReason: exceptionReason ?? null,
     },
   });
 
-  return { success: true, status: decision };
+  return {
+    success: true,
+    status: decision,
+    registrationReferenceId: info.registrationReferenceId ?? null,
+  };
 });
 
 // ============================================================================
@@ -1617,10 +1951,18 @@ export const withdrawTournamentApplication = onCall(async (request) => {
     throw new HttpsError('permission-denied', 'You can only withdraw your own application.');
   }
 
-  if (appData.status !== 'Submitted' && appData.status !== 'Under Review') {
+  if (
+    appData.status !== 'Submitted' &&
+    appData.status !== 'Payment Pending' &&
+    appData.status !== 'Payment Under Review' &&
+    appData.status !== 'Payment Verified' &&
+    appData.status !== 'Roster Under Review' &&
+    appData.status !== 'Under Review' &&
+    appData.status !== 'Resubmission Required'
+  ) {
     throw new HttpsError(
       'failed-precondition',
-      'Only Submitted or Under Review applications can be withdrawn.'
+      'Confirmed/Approved or closed applications cannot be withdrawn.'
     );
   }
 
@@ -2270,9 +2612,27 @@ export const proAdminReviewTournamentPayment = onCall(async (request) => {
     });
 
     for (const appDoc of appsSnap.docs) {
+      const currentAppStatus = String(appDoc.data().status ?? '');
+      let nextAppStatus = currentAppStatus;
+      if (currentAppStatus !== 'Approved') {
+        if (decision === 'approved') {
+          nextAppStatus =
+            currentAppStatus === 'Roster Under Review' ? 'Roster Under Review' : 'Payment Verified';
+        } else if (decision === 'under_review') {
+          nextAppStatus = 'Payment Under Review';
+        } else if (decision === 'resubmission_required') {
+          nextAppStatus = 'Resubmission Required';
+        } else if (decision === 'rejected') {
+          nextAppStatus = 'Payment Pending';
+        }
+      }
       tx.update(appDoc.ref, {
         paymentStatus: decision,
         paymentId,
+        status: nextAppStatus,
+        ...(decision === 'rejected' || decision === 'resubmission_required'
+          ? { rejectionReason: trimmedReason }
+          : {}),
         updatedAt: nowServer,
       });
     }
@@ -2283,12 +2643,20 @@ export const proAdminReviewTournamentPayment = onCall(async (request) => {
     if (info.leaderUid) {
       await db.collection('notifications').add({
         uid: info.leaderUid,
-        title: `Tournament Payment ${decision.replace('_', ' ')}`,
+        title:
+          decision === 'approved'
+            ? 'Tournament Payment Verified'
+            : decision === 'resubmission_required'
+              ? 'Payment Resubmission Requested'
+              : decision === 'rejected'
+                ? 'Tournament Payment Rejected'
+                : 'Tournament Payment Under Review',
         message:
           decision === 'approved'
-            ? `Your registration payment for ${info.tournamentName} (${info.teamName}) is approved. You can now proceed with tournament registration.`
+            ? `Your registration payment for ${info.tournamentName} (${info.teamName}) is verified. Your application is awaiting Pro Admin roster approval.`
             : `Tournament payment update for ${info.tournamentName}: ${decision.replace('_', ' ')}${trimmedReason ? ` (${trimmedReason})` : ''}`,
         accent: decision === 'approved' ? 'emerald' : 'blue',
+        link: `/tournaments/${info.tournamentId}`,
         read: false,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       });

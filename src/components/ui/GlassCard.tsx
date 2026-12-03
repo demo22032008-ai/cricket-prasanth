@@ -9,9 +9,10 @@ interface GlassCardProps extends HTMLMotionProps<'div'> {
 }
 
 const glowStyles: Record<NonNullable<GlassCardProps['glow']>, string> = {
-  emerald: 'hover:border-emerald-400/35 hover:shadow-[0_0_30px_-8px_rgba(16,185,129,0.35)]',
-  teal: 'hover:border-teal-400/35 hover:shadow-[0_0_30px_-8px_rgba(20,184,166,0.35)]',
-  blue: 'hover:border-blue-400/35 hover:shadow-[0_0_30px_-8px_rgba(59,130,246,0.35)]',
+  emerald:
+    'hover:border-[#00E6A0]/45 hover:shadow-[0_0_30px_-8px_rgba(0,230,160,0.38)]',
+  teal: 'hover:border-[#00FFC3]/40 hover:shadow-[0_0_30px_-8px_rgba(0,255,195,0.32)]',
+  blue: 'hover:border-cyan-400/40 hover:shadow-[0_0_30px_-8px_rgba(56,189,248,0.32)]',
   none: '',
 };
 
@@ -30,7 +31,7 @@ export function GlassCard({
     <motion.div
       whileHover={hoverEffect ? { y: -3 } : undefined}
       transition={{ duration: 0.22, ease: 'easeOut' }}
-      className={`relative rounded-2xl border border-slate-200/80 bg-white/85 backdrop-blur-xl shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:border-white/10 dark:bg-slate-900/55 dark:shadow-[0_8px_32px_rgba(0,0,0,0.38)] transition-colors duration-300 ${
+      className={`relative rounded-2xl border border-slate-200/85 bg-white/85 backdrop-blur-xl shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:border-[#00E6A0]/20 dark:bg-[#071526]/85 dark:shadow-[0_10px_36px_rgba(0,0,0,0.48)] transition-colors duration-300 ${
         hoverEffect ? glowStyles[glow] : ''
       } ${className}`}
       {...motionProps}

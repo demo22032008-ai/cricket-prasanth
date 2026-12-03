@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { ArrowRight, Calendar, Clock, MapPin, Trophy, Users } from 'lucide-react';
 import { db } from '@/config/firebase';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
@@ -21,16 +21,14 @@ export function TournamentsPage() {
       return;
     }
 
-    const q = query(
-      collection(db, 'tournaments'),
-      where('isPublished', '==', true),
-      orderBy('createdAt', 'desc')
-    );
+    const q = query(collection(db, 'tournaments'), where('isPublished', '==', true));
 
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setTournaments(snap.docs.map((d) => d.data() as Tournament));
+        const list = snap.docs.map((d) => d.data() as Tournament);
+        list.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
+        setTournaments(list);
         setLoading(false);
       },
       () => setLoading(false)

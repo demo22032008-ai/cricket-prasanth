@@ -1,22 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, doc, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
+  Activity,
   ArrowRight,
   BadgeCheck,
   Calendar,
-  MapPin,
+  ChevronRight,
+  ShieldCheck,
   Trophy,
   Users,
-  X,
 } from 'lucide-react';
 import { db } from '@/config/firebase';
+import { useAuth } from '@/hooks/useAuth';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
+import { HeroCarousel, type HeroSlide } from '@/components/home/HeroCarousel';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UserAvatar } from '@/components/ui/UserAvatar';
-import { VerificationStatusBadge } from '@/components/ui/VerificationStatusBadge';
-import { formatKolkataDateTime } from '@/utils/player';
 import type {
   CricketTeam,
   PublicPlayerProfile,
@@ -24,11 +25,38 @@ import type {
   Tournament,
 } from '@/types';
 
+function formatShortTournamentDate(iso?: string): string {
+  if (!iso) return 'TBD';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function getTournamentBadgeStyle(statusLabel: string): string {
+  switch (statusLabel) {
+    case 'Registration Open':
+      return 'border-[#00E6A0] bg-[#00E6A0] text-[#020B16] shadow-[0_0_14px_-4px_rgba(0,230,160,0.65)]';
+    case 'Registration Closed':
+      return 'border-rose-400/40 bg-rose-500/15 text-rose-700 dark:text-rose-300';
+    case 'Upcoming':
+      return 'border-cyan-400/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300';
+    default:
+      return 'border-amber-400/40 bg-amber-500/15 text-amber-700 dark:text-amber-300';
+  }
+}
+
 export function HomePage() {
+  const { user } = useAuth();
+
   const [config, setConfig] = useState<SiteConfig>({
     websiteName: 'Cricket Community',
     welcomeMessage:
-      'Connect with local cricket players, verified teams, and community tournaments.',
+      'Connect with local cricket players, verified teams, and exciting tournaments.',
     aboutText:
       'Cricket Community brings together local players, verified digital player profiles, town teams, and tournament registrations in one place.',
     termsText:
@@ -38,46 +66,58 @@ export function HomePage() {
   const [players, setPlayers] = useState<PublicPlayerProfile[]>([]);
   const [teams, setTeams] = useState<CricketTeam[]>([]);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
-  const [selectedTeam, setSelectedTeam] = useState<CricketTeam | null>(null);
 
   useEffect(() => {
     if (!db) return;
 
-    const unsubCfg = onSnapshot(doc(db, 'siteConfig', 'public'), (snap) => {
-      if (snap.exists()) {
-        const d = snap.data() as Partial<SiteConfig>;
-        setConfig((prev) => ({
-          websiteName: d.websiteName || prev.websiteName,
-          welcomeMessage: d.welcomeMessage || prev.welcomeMessage,
-          aboutText: d.aboutText || prev.aboutText,
-          termsText: d.termsText || prev.termsText,
-        }));
-      }
-    });
+    const unsubCfg = onSnapshot(
+      doc(db, 'siteConfig', 'public'),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as Partial<SiteConfig>;
+          setConfig((prev) => ({
+            websiteName: d.websiteName || prev.websiteName,
+            welcomeMessage: d.welcomeMessage || prev.welcomeMessage,
+            aboutText: d.aboutText || prev.aboutText,
+            termsText: d.termsText || prev.termsText,
+          }));
+        }
+      },
+      () => {}
+    );
 
-    const unsubPlayers = onSnapshot(collection(db, 'publicPlayers'), (snap) => {
-      setPlayers(
-        snap.docs
-          .map((d) => d.data() as PublicPlayerProfile)
-          .filter((p) => p.isActive !== false)
-      );
-    });
+    const unsubPlayers = onSnapshot(
+      collection(db, 'publicPlayers'),
+      (snap) => {
+        setPlayers(
+          snap.docs
+            .map((d) => d.data() as PublicPlayerProfile)
+            .filter((p) => p.isActive !== false)
+        );
+      },
+      () => {}
+    );
 
-    const unsubTeams = onSnapshot(collection(db, 'teams'), (snap) => {
-      setTeams(
-        snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) }))
-      );
-    });
+    const unsubTeams = onSnapshot(
+      collection(db, 'teams'),
+      (snap) => {
+        setTeams(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) }))
+        );
+      },
+      () => {}
+    );
 
     const unsubTournaments = onSnapshot(
-      query(
-        collection(db, 'tournaments'),
-        where('isPublished', '==', true),
-        orderBy('createdAt', 'desc')
-      ),
+      query(collection(db, 'tournaments'), where('isPublished', '==', true)),
       (snap) => {
-        setTournaments(snap.docs.map((d) => d.data() as Tournament));
-      }
+        const list = snap.docs.map((d) => d.data() as Tournament);
+        list.sort((a, b) =>
+          String(a.tournamentStartDate ?? '').localeCompare(String(b.tournamentStartDate ?? ''))
+        );
+        setTournaments(list);
+      },
+      () => {}
     );
 
     return () => {
@@ -88,71 +128,174 @@ export function HomePage() {
     };
   }, []);
 
+  const totalMatchesPlayed = useMemo(() => {
+    const teamMatches = teams.reduce((sum, t) => sum + (t.matchesPlayed ?? 0), 0);
+    const playerMatches = players.reduce((sum, p) => sum + (p.matchesPlayed ?? 0), 0);
+    return Math.max(teamMatches, playerMatches);
+  }, [teams, players]);
+
+  const upcomingTournaments = useMemo(() => {
+    const now = Date.now();
+    return tournaments.filter((t) => {
+      if (t.status === 'Completed' || t.status === 'Cancelled' || t.status === 'Draft') {
+        return false;
+      }
+      if (t.tournamentEndDate) {
+        const endMs = new Date(t.tournamentEndDate).getTime();
+        if (!Number.isNaN(endMs) && endMs < now) return false;
+      }
+      return true;
+    });
+  }, [tournaments]);
+
+  const featuredTeams = useMemo(() => {
+    const sorted = [...teams].sort((a, b) => {
+      if (a.verificationStatus === 'verified' && b.verificationStatus !== 'verified') return -1;
+      if (b.verificationStatus === 'verified' && a.verificationStatus !== 'verified') return 1;
+      return (b.roster?.length ?? 0) - (a.roster?.length ?? 0);
+    });
+    return sorted.slice(0, 6);
+  }, [teams]);
+
+  const heroSlides: HeroSlide[] = useMemo(
+    () => [
+      {
+        id: 'slide-batsman',
+        imageUrl: '/images/hero-cricket-1.jpg',
+        imageAlt: 'Cricket batsman under stadium floodlights',
+        headingPrefix: 'Welcome to',
+        headingHighlight: config.websiteName,
+        subheading: config.welcomeMessage,
+        ctaLabel: 'Explore Teams',
+        ctaTo: '/teams',
+      },
+      {
+        id: 'slide-bowler',
+        imageUrl: '/images/hero-cricket-2.jpg',
+        imageAlt: 'Cricket fast bowler on floodlit turf pitch',
+        headingPrefix: 'Welcome to',
+        headingHighlight: config.websiteName,
+        subheading:
+          'Build verified squads, invite certified local players, and compete in official community leagues.',
+        ctaLabel: 'Explore Teams',
+        ctaTo: '/teams',
+      },
+      {
+        id: 'slide-trophy',
+        imageUrl: '/images/hero-cricket-3.jpg',
+        imageAlt: 'Cricket championship trophy and stumps on turf pitch',
+        headingPrefix: 'Welcome to',
+        headingHighlight: config.websiteName,
+        subheading:
+          'Follow live tournament registrations, player stats, and verified club standings across your town.',
+        ctaLabel: 'Explore Teams',
+        ctaTo: '/teams',
+      },
+    ],
+    [config.websiteName, config.welcomeMessage]
+  );
+
+  const statCards = [
+    {
+      label: 'Total Players',
+      value: players.length,
+      icon: Users,
+      iconClass: 'text-emerald-600 dark:text-[#00E6A0]',
+    },
+    {
+      label: 'Teams',
+      value: teams.length,
+      icon: ShieldCheck,
+      iconClass: 'text-emerald-600 dark:text-[#00E6A0]',
+    },
+    {
+      label: 'Tournaments',
+      value: tournaments.length,
+      icon: Trophy,
+      iconClass: 'text-amber-500 dark:text-amber-400',
+    },
+    {
+      label: 'Matches Played',
+      value: totalMatchesPlayed,
+      icon: Activity,
+      iconClass: 'text-emerald-600 dark:text-[#00E6A0]',
+    },
+  ];
+
   return (
     <DashboardLayout>
-      <div className="space-y-12">
-        {/* 1. Welcome Section + 2. Total Registered Users */}
-        <section className="text-center space-y-5">
-          <h1 className="font-display text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-5xl">
-            Welcome to{' '}
-            <span className="bg-gradient-to-r from-emerald-500 to-teal-400 bg-clip-text text-transparent">
-              {config.websiteName}
-            </span>
-          </h1>
-          <p className="mx-auto max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-300 sm:text-base">
-            {config.welcomeMessage}
-          </p>
+      <div className="space-y-6 sm:space-y-8">
+        {/* 1. Sports Hero Carousel */}
+        <HeroCarousel slides={heroSlides} />
 
-          <div className="mx-auto inline-flex items-center gap-3 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-6 py-3 backdrop-blur-xl">
-            <Users className="h-5 w-5 text-emerald-500" />
-            <div className="text-left">
-              <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Total Registered Users
-              </p>
-              <p className="font-display text-2xl font-extrabold text-slate-900 dark:text-white">
-                {players.length}
-              </p>
-            </div>
-          </div>
+        {/* 2. Four Live Firestore Statistics Cards (2-col Mobile/Tablet, 4-col Desktop) */}
+        <section aria-label="Community statistics" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {statCards.map((stat) => {
+            const Icon = stat.icon;
+            return (
+              <div
+                key={stat.label}
+                className="relative flex items-center gap-3.5 overflow-hidden rounded-2xl border border-slate-200/90 bg-white/90 px-4 py-4 shadow-[0_8px_24px_rgba(15,23,42,0.06)] backdrop-blur-xl transition hover:border-[#00E6A0]/45 dark:border-[#00E6A0]/25 dark:bg-gradient-to-br dark:from-[#0B1B30] dark:to-[#05121E] dark:shadow-[0_0_28px_-14px_rgba(0,230,160,0.45)] sm:px-5"
+              >
+                <div className="pointer-events-none absolute -right-4 -bottom-4 h-16 w-16 rounded-full bg-[#00E6A0]/10 blur-xl" />
+                <Icon className={`h-9 w-9 shrink-0 ${stat.iconClass}`} />
+                <div className="min-w-0">
+                  <p className="font-display text-2xl font-extrabold leading-none text-slate-900 dark:text-[#F4F8FF] sm:text-3xl">
+                    {stat.value}
+                  </p>
+                  <p className="mt-1 truncate text-xs font-medium text-slate-500 dark:text-[#A7B5CC]">
+                    {stat.label}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
         </section>
 
-        {/* 3. Public Player List */}
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              Players
+        {/* 3. Featured Teams Section (Horizontal cards on mobile matching reference, grid on sm+/lg+) */}
+        <section className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-display text-base font-bold text-slate-900 dark:text-[#F4F8FF] sm:text-xl">
+              <Trophy className="h-4.5 w-4.5 text-emerald-600 dark:text-[#00E6A0]" />
+              <span>Featured Teams</span>
             </h2>
             <Link
-              to="/players"
-              className="text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+              to="/teams"
+              className="shrink-0 text-xs font-semibold text-emerald-600 transition hover:underline dark:text-[#00E6A0]"
             >
-              View All Players →
+              View All Teams →
             </Link>
           </div>
 
-          {players.length === 0 ? (
-            <GlassCard className="p-6 text-center text-xs text-slate-500">
-              No public player profiles yet.
+          {featuredTeams.length === 0 ? (
+            <GlassCard className="p-6 text-center text-xs text-slate-500 dark:text-[#A7B5CC]">
+              No teams registered yet.
             </GlassCard>
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {players.slice(0, 8).map((p) => (
-                <Link key={p.playerId} to={`/player/${p.playerId}`}>
-                  <GlassCard hoverEffect glow="emerald" className="p-4">
-                    <div className="flex items-center gap-3">
-                      <UserAvatar name={p.displayName} src={p.photoURL} size="md" />
-                      <div className="min-w-0">
-                        <p className="flex items-center gap-1 truncate text-sm font-bold text-slate-900 dark:text-white">
-                          {p.displayName}
-                          {p.verificationStatus === 'verified' && (
-                            <BadgeCheck className="h-4 w-4 shrink-0 text-emerald-500" />
-                          )}
-                        </p>
-                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                          {p.teamName || 'Unassigned'}
-                        </p>
-                      </div>
+            <div className="-mx-4 flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-4 pb-1 scrollbar-hide sm:mx-0 sm:grid sm:grid-cols-3 sm:gap-3.5 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-3">
+              {featuredTeams.map((t) => (
+                <Link
+                  key={t.id}
+                  to={`/team/${t.id}`}
+                  className="w-[128px] shrink-0 snap-start sm:w-auto"
+                >
+                  <GlassCard
+                    hoverEffect
+                    glow="emerald"
+                    className="flex h-full flex-col items-center justify-center p-3.5 text-center dark:border-[#00E6A0]/25 dark:bg-[#071526]/90 sm:p-5"
+                  >
+                    <UserAvatar name={t.name} src={t.logoURL} size="lg" />
+                    <div className="mt-2.5 flex max-w-full items-center justify-center gap-1">
+                      <h3 className="truncate font-display text-xs font-bold text-slate-900 dark:text-[#F4F8FF] sm:text-sm">
+                        {t.name}
+                      </h3>
+                      {t.verificationStatus === 'verified' && (
+                        <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-[#00E6A0]" />
+                      )}
                     </div>
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-500 dark:text-[#A7B5CC]">
+                      {t.town || t.description || `Leader: ${t.leaderName}`}
+                    </p>
                   </GlassCard>
                 </Link>
               ))}
@@ -160,195 +303,146 @@ export function HomePage() {
           )}
         </section>
 
-        {/* 4. Public Team List */}
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              Teams
-            </h2>
-            <Link
-              to="/teams"
-              className="text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
-            >
-              View All Teams →
-            </Link>
-          </div>
-
-          {teams.length === 0 ? (
-            <GlassCard className="p-6 text-center text-xs text-slate-500">
-              No teams registered yet.
-            </GlassCard>
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {teams.slice(0, 6).map((t) => (
-                <GlassCard
-                  key={t.id}
-                  hoverEffect
-                  glow="teal"
-                  onClick={() => setSelectedTeam(t)}
-                  className="cursor-pointer p-4"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <UserAvatar name={t.name} src={t.logoURL} size="md" />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                          {t.name}
-                        </p>
-                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                          Leader: {t.leaderName || 'TBD'} • {t.roster?.length ?? 0} players
-                        </p>
-                      </div>
-                    </div>
-                    <VerificationStatusBadge status={t.verificationStatus} />
-                  </div>
-                </GlassCard>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* 5. Tournament List */}
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              Tournaments
+        {/* 4. Upcoming Tournaments Section (Horizontal mobile card layout matching reference) */}
+        <section className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-display text-base font-bold text-slate-900 dark:text-[#F4F8FF] sm:text-xl">
+              <Calendar className="h-4.5 w-4.5 text-emerald-600 dark:text-[#00E6A0]" />
+              <span>Upcoming Tournaments</span>
             </h2>
             <Link
               to="/tournaments"
-              className="text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+              className="shrink-0 text-xs font-semibold text-emerald-600 transition hover:underline dark:text-[#00E6A0]"
             >
-              View All Tournaments →
+              View All →
             </Link>
           </div>
 
-          {tournaments.length === 0 ? (
-            <GlassCard className="p-6 text-center text-xs text-slate-500">
-              No published tournaments yet.
+          {upcomingTournaments.length === 0 ? (
+            <GlassCard className="p-6 text-center text-xs text-slate-500 dark:text-[#A7B5CC]">
+              No upcoming tournaments scheduled right now.
             </GlassCard>
           ) : (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {tournaments.slice(0, 6).map((t) => (
-                <GlassCard key={t.tournamentId} hoverEffect glow="emerald" className="p-5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <UserAvatar name={t.tournamentName} src={t.bannerUrl} size="md" />
-                      <div className="min-w-0">
-                        <h3 className="truncate font-display text-sm font-bold text-slate-900 dark:text-white">
+            <div className="grid gap-3.5 lg:grid-cols-2">
+              {upcomingTournaments.slice(0, 6).map((t) => {
+                const displayStatus = t.registrationLocked ? 'Registration Closed' : t.status;
+                return (
+                  <Link
+                    key={t.tournamentId}
+                    to={`/tournaments/${t.tournamentId}`}
+                    className="group block"
+                  >
+                    <GlassCard
+                      hoverEffect
+                      glow="teal"
+                      className="flex items-center gap-3.5 overflow-hidden p-3 dark:border-[#00E6A0]/25 dark:bg-gradient-to-r dark:from-[#0B1B30] dark:via-[#071526] dark:to-[#071526] sm:gap-4 sm:p-4"
+                    >
+                      {/* Thumbnail on the left */}
+                      <div className="relative h-24 w-28 shrink-0 overflow-hidden rounded-xl border border-slate-200/80 bg-[#0B1B30] dark:border-[#00E6A0]/20 sm:h-28 sm:w-32">
+                        {t.bannerUrl ? (
+                          <img
+                            src={t.bannerUrl}
+                            alt={t.tournamentName}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0F2442] to-[#040E1C] text-amber-400">
+                            <Trophy className="h-9 w-9" />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Details on the right */}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <h3 className="truncate font-display text-sm font-bold text-slate-900 dark:text-[#F4F8FF] sm:text-base">
                           {t.tournamentName}
                         </h3>
-                        <p className="flex items-center gap-1 text-xs text-slate-500">
-                          <MapPin className="h-3 w-3 text-teal-500" />
-                          {t.location}
+                        <p className="flex items-center gap-1.5 truncate text-xs text-slate-500 dark:text-[#A7B5CC]">
+                          <Calendar className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-[#00E6A0]" />
+                          <span className="truncate">
+                            {formatShortTournamentDate(t.tournamentStartDate)} • {t.location}
+                          </span>
                         </p>
+                        <div>
+                          <span
+                            className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${getTournamentBadgeStyle(
+                              displayStatus
+                            )}`}
+                          >
+                            {displayStatus}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                      {t.status}
-                    </span>
-                  </div>
 
-                  <div className="mt-3 space-y-1 text-xs text-slate-500 dark:text-slate-400">
-                    <p className="flex items-center gap-1">
-                      <Calendar className="h-3 w-3 text-blue-500" />
-                      Deadline: {formatKolkataDateTime(t.registrationCloseAt)}
-                    </p>
-                    <p className="flex items-center gap-1">
-                      <Trophy className="h-3 w-3 text-emerald-500" />
-                      {t.registeredTeamsCount} / {t.maxTeams} teams
-                    </p>
-                  </div>
-
-                  <div className="mt-4">
-                    <Link to={`/tournaments/${t.tournamentId}`}>
-                      <PrimaryButton
-                        size="sm"
-                        variant="secondary"
-                        fullWidth
-                        rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
+                      {/* Circular Arrow Button */}
+                      <div
+                        aria-hidden="true"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100/80 text-slate-700 transition group-hover:border-[#00E6A0]/60 group-hover:text-[#00E6A0] dark:border-white/20 dark:bg-[#0B1B30]/80 dark:text-[#F4F8FF]"
                       >
-                        View Details
-                      </PrimaryButton>
-                    </Link>
-                  </div>
-                </GlassCard>
-              ))}
+                        <ChevronRight className="h-4 w-4" />
+                      </div>
+                    </GlassCard>
+                  </Link>
+                );
+              })}
             </div>
           )}
         </section>
 
-        {/* 6. About Section & 7. Terms and Conditions */}
-        <section className="grid gap-6 md:grid-cols-2">
-          <GlassCard className="p-6" glow="teal">
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+        {/* 5. Promotional Join Community Banner (Dark Teal-Emerald Glass + Bright Emerald CTA) */}
+        <section>
+          <div className="relative overflow-hidden rounded-2xl border border-[#00E6A0]/35 bg-gradient-to-r from-[#072B29] via-[#0B3A33] to-[#071D28] p-4 shadow-[0_14px_40px_-14px_rgba(0,230,160,0.4)] sm:rounded-3xl sm:p-6">
+            <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-[#00E6A0]/15 blur-2xl" />
+            <div className="relative flex flex-wrap items-center justify-between gap-4">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#00E6A0]/15 text-[#00E6A0]">
+                  <Users className="h-6 w-6" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-extrabold tracking-tight text-[#F4F8FF] sm:text-lg">
+                    Join the Cricket Community Today
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#A7C4BE] sm:text-sm">
+                    Be a part of our growing cricket family!
+                  </p>
+                </div>
+              </div>
+
+              <Link to={user ? '/profile' : '/register'} className="shrink-0">
+                <PrimaryButton
+                  size="sm"
+                  className="!rounded-full !bg-gradient-to-r !from-[#00E6A0] !to-[#00FFC3] px-4 py-2 !text-[#020B16] font-bold shadow-[0_0_20px_-4px_rgba(0,230,160,0.75)] hover:brightness-105 sm:px-5 sm:py-2.5"
+                  rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
+                >
+                  {user ? 'Go to My Profile' : 'Join Now'}
+                </PrimaryButton>
+              </Link>
+            </div>
+          </div>
+        </section>
+
+        {/* 6. About & Terms Summary */}
+        <section className="grid gap-5 md:grid-cols-2">
+          <GlassCard className="p-5 sm:p-6 dark:border-[#00E6A0]/20 dark:bg-[#071526]/85" glow="teal">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#F4F8FF] sm:text-lg">
               About
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-[#A7B5CC] sm:text-sm">
               {config.aboutText}
             </p>
           </GlassCard>
 
-          <GlassCard className="p-6" glow="blue">
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+          <GlassCard className="p-5 sm:p-6 dark:border-[#00E6A0]/20 dark:bg-[#071526]/85" glow="blue">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#F4F8FF] sm:text-lg">
               Terms and Conditions
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-[#A7B5CC] sm:text-sm">
               {config.termsText}
             </p>
           </GlassCard>
         </section>
       </div>
-
-      {/* Public Team Roster Modal */}
-      {selectedTeam && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            onClick={() => setSelectedTeam(null)}
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
-          />
-          <div className="relative z-10 max-h-[85vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
-              <div className="flex items-center gap-3">
-                <UserAvatar name={selectedTeam.name} src={selectedTeam.logoURL} size="md" />
-                <div>
-                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                    {selectedTeam.name}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Team Leader: {selectedTeam.leaderName || 'TBD'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedTeam(null)}
-                className="rounded-lg p-1 text-slate-400 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-4 space-y-2">
-              {(selectedTeam.roster ?? []).map((m) => (
-                <div
-                  key={m.playerId}
-                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-2">
-                    <UserAvatar name={m.displayName} src={m.photoURL} size="sm" />
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {m.displayName}
-                    </span>
-                  </div>
-                  <VerificationStatusBadge
-                    status={m.verificationStatus ?? 'not_verified'}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </DashboardLayout>
   );
 }

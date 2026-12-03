@@ -282,8 +282,26 @@ service cloud.firestore {
       allow read: if resource.data.status == 'Approved'
         || isProAdmin()
         || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
-      allow create: if isSignedIn() && request.resource.data.leaderUid == request.auth.uid;
-      allow update: if isProAdmin() || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
+      allow create: if isProAdmin() || (
+        isTeamLeader()
+        && request.resource.data.leaderUid == request.auth.uid
+        && request.resource.data.status in ['Submitted', 'Payment Pending', 'Payment Under Review', 'Payment Verified']
+        && request.resource.data.paymentStatus in ['not_paid', 'submitted', 'approved']
+        && (!('rosterLocked' in request.resource.data) || request.resource.data.rosterLocked == false)
+      );
+      allow update: if isProAdmin() || (
+        isTeamLeader()
+        && resource.data.leaderUid == request.auth.uid
+        && resource.data.status != 'Approved'
+        && resource.data.rosterLocked != true
+        && (
+          (request.resource.data.status == 'Withdrawn'
+            && resource.data.status in ['Submitted', 'Payment Pending', 'Payment Under Review', 'Payment Verified', 'Roster Under Review', 'Under Review', 'Resubmission Required'])
+          || (resource.data.status in ['Rejected', 'Resubmission Required', 'Withdrawn', 'Draft']
+            && request.resource.data.status in ['Submitted', 'Payment Pending', 'Payment Under Review', 'Payment Verified']
+            && request.resource.data.paymentStatus in ['not_paid', 'submitted', 'approved'])
+        )
+      );
       allow delete: if false;
     }
 
@@ -292,7 +310,9 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && resource.data.uid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      allow create, delete: if false;
+      allow create: if isProAdmin() || isAdmin()
+        || (isSignedIn() && request.resource.data.uid == request.auth.uid);
+      allow delete: if false;
     }
 
     match /auditLogs/{logId} {

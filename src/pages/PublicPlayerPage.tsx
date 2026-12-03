@@ -166,12 +166,14 @@ export function PublicPlayerPage() {
                     </h2>
 
                     <dl className="mt-3 grid gap-3 sm:grid-cols-2">
-                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">Age</dt>
-                        <dd className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
-                          {displayAge !== null ? `${displayAge} years` : 'Not specified'}
-                        </dd>
-                      </div>
+                      {displayAge !== null && (
+                        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <dt className="text-[11px] text-slate-500 dark:text-slate-400">Age</dt>
+                          <dd className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                            {displayAge} years
+                          </dd>
+                        </div>
+                      )}
                       <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
                         <dt className="text-[11px] text-slate-500 dark:text-slate-400">Game</dt>
                         <dd className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
@@ -186,14 +188,16 @@ export function PublicPlayerPage() {
                           {publicPlayer.username || publicPlayer.playerId}
                         </dd>
                       </div>
-                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Game Role
-                        </dt>
-                        <dd className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
-                          {publicPlayer.cricketRoles?.join(', ') || 'Not specified'}
-                        </dd>
-                      </div>
+                      {publicPlayer.cricketRoles && publicPlayer.cricketRoles.length > 0 && (
+                        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Game Role
+                          </dt>
+                          <dd className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                            {publicPlayer.cricketRoles.join(', ')}
+                          </dd>
+                        </div>
+                      )}
                       <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
                         <dt className="text-[11px] text-slate-500 dark:text-slate-400">
                           Current Team
@@ -203,16 +207,18 @@ export function PublicPlayerPage() {
                           {publicPlayer.teamName || 'Free Agent'}
                         </dd>
                       </div>
-                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Playing Style
-                        </dt>
-                        <dd className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
-                          {[publicPlayer.battingStyle, publicPlayer.bowlingStyle]
-                            .filter(Boolean)
-                            .join(' • ') || 'Not specified'}
-                        </dd>
-                      </div>
+                      {(publicPlayer.battingStyle || publicPlayer.bowlingStyle) && (
+                        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Playing Style
+                          </dt>
+                          <dd className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                            {[publicPlayer.battingStyle, publicPlayer.bowlingStyle]
+                              .filter(Boolean)
+                              .join(' • ')}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                   </div>
                 </GlassCard>

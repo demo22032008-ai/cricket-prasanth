@@ -4,10 +4,10 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
 import {
   AlertCircle,
-  ArrowLeft,
   BadgeCheck,
   BarChart3,
   Calendar,
+  Camera,
   CheckCircle2,
   ChevronRight,
   Edit3,
@@ -18,10 +18,8 @@ import {
   Phone,
   Save,
   Shield,
-  ShieldAlert,
   Trash2,
   Trophy,
-  Upload,
   User,
   Users,
   X,
@@ -35,8 +33,6 @@ import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UserAvatar } from '@/components/ui/UserAvatar';
-import { NotificationBell } from '@/components/ui/NotificationBell';
-import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { VerificationStatusBadge } from '@/components/ui/VerificationStatusBadge';
 import { PlayerVerificationCard } from '@/components/profile/PlayerVerificationCard';
 import { AadhaarVerificationCard } from '@/components/profile/AadhaarVerificationCard';
@@ -45,9 +41,9 @@ import { TeamInvitationsPanel } from '@/components/teams/TeamInvitationsPanel';
 import { DigitalPlayerCard } from '@/components/profile/DigitalPlayerCard';
 import { useAuth } from '@/hooks/useAuth';
 import { calculateAge } from '@/utils/player';
-import type { CricketRole, CricketTeam } from '@/types';
+import type { CricketRole, CricketTeam, TournamentApplication } from '@/types';
 
-type ProfileTab = 'profile' | 'team' | 'stats';
+type ProfileTab = 'profile' | 'teams' | 'stats';
 
 const cricketRoleOptions: CricketRole[] = [
   'Batsman',
@@ -68,19 +64,9 @@ const bowlingOptions = [
   'None',
 ];
 
-function formatDisplayDate(isoDate?: string): string {
-  if (!isoDate) return 'Not provided';
-  const d = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  return d.toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-}
-
 export function ProfilePage() {
-  const { user, profile, isAdmin, isTeamLeader, updateUserProfile, deleteAccount } = useAuth();
+  const { user, profile, isProAdmin, isAdmin, isTeamLeader, updateUserProfile, deleteAccount } =
+    useAuth();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -107,9 +93,10 @@ export function ProfilePage() {
   const [photoURL, setPhotoURL] = useState<string | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
 
-  // Team state
+  // Team & tournament state
   const [userTeam, setUserTeam] = useState<CricketTeam | null>(null);
   const [allTeams, setAllTeams] = useState<CricketTeam[]>([]);
+  const [myTournaments, setMyTournaments] = useState<TournamentApplication[]>([]);
 
   // Status feedback
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -153,15 +140,35 @@ export function ProfilePage() {
       () => setUserTeam(null)
     );
 
-    const unsubAllTeams = onSnapshot(collection(db, 'teams'), (snap) => {
-      setAllTeams(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) })));
-    });
+    const unsubAllTeams = onSnapshot(
+      collection(db, 'teams'),
+      (snap) => {
+        setAllTeams(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const unsubTournaments = onSnapshot(
+      query(collection(db, 'tournamentApplications'), where('status', '==', 'Approved')),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as TournamentApplication)
+          .filter((app) =>
+            (app.roster ?? []).some(
+              (m) => m.uid === user.uid || (profile?.playerId && m.playerId === profile.playerId)
+            )
+          );
+        setMyTournaments(list);
+      },
+      () => setMyTournaments([])
+    );
 
     return () => {
       unsubscribe();
       unsubAllTeams();
+      unsubTournaments();
     };
-  }, [user]);
+  }, [user?.uid, profile?.playerId]);
 
   const computedAge = useMemo(() => calculateAge(dateOfBirth), [dateOfBirth]);
   const todayIso = new Date().toISOString().split('T')[0];
@@ -190,8 +197,14 @@ export function ProfilePage() {
     bowlingStyle,
   ]);
 
-  const roleLabel = isAdmin ? 'Admin' : isTeamLeader ? 'Team Leader' : 'Player';
-  const verificationStatus = profile?.verificationStatus ?? 'not_requested';
+  const specialRoleBadge = isProAdmin
+    ? 'Pro Admin'
+    : isAdmin
+      ? 'Admin'
+      : isTeamLeader
+        ? 'Team Leader'
+        : null;
+  const verificationStatus = profile?.verificationStatus ?? 'not_verified';
   const isVerified = verificationStatus === 'verified';
 
   const toggleCricketRole = (role: CricketRole) => {
@@ -327,36 +340,30 @@ export function ProfilePage() {
 
   const activePhoto = photoPreview ?? photoURL;
 
+  const personalInfoItems = [
+    displayName ? { label: 'Full Name', value: displayName, icon: User, mono: false } : null,
+    username ? { label: 'Username', value: `@${username.replace(/^@/, '')}`, icon: User, mono: true } : null,
+    {
+      label: 'Game Name & Game ID',
+      value: `${gameName || 'Cricket'} • ${profile?.playerId ?? 'Pending'}`,
+      icon: Trophy,
+      mono: true,
+    },
+    computedAge !== null
+      ? { label: 'Age', value: `${computedAge} years`, icon: Calendar, mono: false }
+      : null,
+    hometown ? { label: 'Location', value: hometown, icon: MapPin, mono: false } : null,
+    nationality ? { label: 'Nationality', value: nationality, icon: Globe, mono: false } : null,
+  ].filter(Boolean) as Array<{
+    label: string;
+    value: string;
+    icon: typeof User;
+    mono: boolean;
+  }>;
+
   return (
     <DashboardLayout>
-      <div className="space-y-5">
-        {/* Mobile Top Sub-Header (Back, Title, Theme Toggle, Bell) */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => navigate(-1)}
-              aria-label="Go back"
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white/80 text-slate-700 shadow-sm transition hover:border-emerald-400/50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200 cursor-pointer"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </button>
-            <div>
-              <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white sm:text-2xl">
-                User Profile
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                View and manage your profile
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 lg:hidden">
-            <ThemeToggle />
-            <NotificationBell />
-          </div>
-        </div>
-
+      <div className="space-y-6">
         {savedMessage && (
           <div className="flex items-center gap-2 rounded-2xl border border-emerald-400/40 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-700 dark:text-emerald-300">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -371,102 +378,183 @@ export function ProfilePage() {
           </div>
         )}
 
-        {/* Responsive Grid: Mobile Stacked / Desktop 12-Col Layout */}
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Left Column: Centered Profile Hero + Mobile Team Card */}
-          <div className="space-y-5 lg:col-span-4">
-            <GlassCard className="relative overflow-hidden p-6 text-center" glow="emerald">
-              {/* Subtle cricket pitch accent */}
-              <div className="pointer-events-none absolute -right-8 -top-8 h-32 w-32 rounded-full bg-emerald-500/15 blur-2xl" />
+        {/* Compact Player Identity Header */}
+        <GlassCard className="relative overflow-hidden p-5 sm:p-6" glow="emerald">
+          <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-emerald-500/10 blur-3xl" />
 
-              <div className="relative flex flex-col items-center">
-                <div className="relative">
-                  <div className="rounded-full bg-gradient-to-tr from-emerald-500 via-teal-400 to-emerald-400 p-[3px] shadow-[0_0_25px_-5px_rgba(16,185,129,0.6)]">
-                    <div className="rounded-full bg-white p-1 dark:bg-[#050b14]">
-                      <UserAvatar name={displayName || user?.email} src={activePhoto} size="xl" />
-                    </div>
+          <div className="relative flex flex-col justify-between gap-5 md:flex-row md:items-center">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="relative">
+                <div className="rounded-full bg-gradient-to-tr from-emerald-500 via-teal-400 to-emerald-400 p-[3px] shadow-[0_0_24px_-6px_rgba(16,185,129,0.55)]">
+                  <div className="rounded-full bg-white p-0.5 dark:bg-[#050b14]">
+                    <UserAvatar name={displayName || user?.email} src={activePhoto} size="xl" />
                   </div>
-                  {isVerified && (
-                    <span
-                      title="Verified Player"
-                      className="absolute bottom-1 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white ring-2 ring-white dark:ring-[#050b14]"
+                </div>
+                {!isVerified && (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handlePhotoSelect}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingPhoto}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Update profile photo"
+                      aria-label="Update profile photo"
+                      className="absolute bottom-0 right-0 flex h-7 w-7 items-center justify-center rounded-full border border-white bg-emerald-500 text-white shadow-md transition hover:bg-emerald-600 dark:border-[#050b14] dark:text-slate-950 cursor-pointer"
                     >
-                      <BadgeCheck className="h-4 w-4" />
+                      <Camera className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-xl font-extrabold text-slate-900 dark:text-white sm:text-2xl">
+                    {displayName || 'Cricket Player'}
+                  </h1>
+                  {isVerified ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <BadgeCheck className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>Verified</span>
+                    </span>
+                  ) : (
+                    <VerificationStatusBadge status={verificationStatus} />
+                  )}
+                  {specialRoleBadge && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-teal-400/35 bg-teal-500/10 px-2.5 py-0.5 text-xs font-semibold text-teal-700 dark:text-teal-300">
+                      <Shield className="h-3 w-3" />
+                      <span>{specialRoleBadge}</span>
                     </span>
                   )}
                 </div>
 
-                <h2 className="mt-4 font-display text-xl font-extrabold text-slate-900 dark:text-white">
-                  {displayName || 'Cricket Player'}
-                </h2>
-
-                <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                    <Shield className="h-3 w-3" />
-                    {roleLabel}
-                  </span>
-                  <VerificationStatusBadge status={verificationStatus} />
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                  {profile?.playerId && (
+                    <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                      {profile.playerId}
+                    </span>
+                  )}
+                  {username && <span>@{username.replace(/^@/, '')}</span>}
+                  <span>{gameName || 'Cricket'}</span>
+                  {hometown && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="h-3 w-3 text-teal-500" />
+                      {hometown}
+                    </span>
+                  )}
                 </div>
+              </div>
+            </div>
 
-                <div className="mt-5 grid w-full grid-cols-3 gap-2 border-t border-slate-200/80 pt-4 dark:border-white/10">
-                  <div className="rounded-xl bg-slate-100/80 p-2.5 dark:bg-white/[0.03]">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Matches</p>
-                    <p className="mt-0.5 font-display text-base font-bold text-slate-900 dark:text-white">
-                      {profile?.matchesPlayed ?? 0}
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-slate-100/80 p-2.5 dark:bg-white/[0.03]">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Runs</p>
-                    <p className="mt-0.5 font-display text-base font-bold text-slate-900 dark:text-white">
-                      {profile?.totalRuns ?? 0}
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-slate-100/80 p-2.5 dark:bg-white/[0.03]">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Wickets</p>
-                    <p className="mt-0.5 font-display text-base font-bold text-slate-900 dark:text-white">
-                      {profile?.totalWickets ?? 0}
-                    </p>
-                  </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isVerified ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Profile Locked</span>
+                  </span>
+                  <PrimaryButton
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setCorrectionOpen(true)}
+                  >
+                    Request Correction
+                  </PrimaryButton>
+                </>
+              ) : (
+                <PrimaryButton
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setEditOpen(true)}
+                  leftIcon={<Edit3 className="h-3.5 w-3.5 text-emerald-500" />}
+                >
+                  Edit Profile
+                </PrimaryButton>
+              )}
+            </div>
+          </div>
+
+          {!isVerified && !isCloudinaryUploadConfigured && (
+            <p className="mt-3 text-xs text-amber-600 dark:text-amber-300">
+              Set <code>VITE_CLOUDINARY_UPLOAD_PRESET</code> in <code>.env</code> to enable photo
+              uploads.
+            </p>
+          )}
+        </GlassCard>
+
+        {/* Responsive Grid: Left Summary Column + Right Tabbed Workspace */}
+        <div className="grid gap-6 lg:grid-cols-12">
+          {/* Left Column: 3-Col Statistics + Compact Team Information */}
+          <div className="space-y-5 lg:col-span-4">
+            {/* Compact 3-Column Player Statistics */}
+            <GlassCard className="p-4 sm:p-5" glow="emerald">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  Player Statistics
+                </h2>
+                <BarChart3 className="h-4 w-4 text-emerald-500" />
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Matches</p>
+                  <p className="mt-0.5 font-display text-lg font-bold text-slate-900 dark:text-white">
+                    {profile?.matchesPlayed ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Runs</p>
+                  <p className="mt-0.5 font-display text-lg font-bold text-slate-900 dark:text-white">
+                    {profile?.totalRuns ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Wickets</p>
+                  <p className="mt-0.5 font-display text-lg font-bold text-slate-900 dark:text-white">
+                    {profile?.totalWickets ?? 0}
+                  </p>
                 </div>
               </div>
             </GlassCard>
 
-            {/* Team Information Card */}
+            {/* Compact Team Information Card */}
             <GlassCard className="p-4 sm:p-5" glow="teal">
               <div className="mb-3 flex items-center justify-between">
-                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                   Team Information
-                </h3>
-                {userTeam && (
-                  <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold capitalize text-emerald-700 dark:text-emerald-300">
-                    {userTeam.verificationStatus.replace('_', ' ')}
-                  </span>
-                )}
+                </h2>
+                {userTeam && <VerificationStatusBadge status={userTeam.verificationStatus} />}
               </div>
 
               {userTeam ? (
                 <div className="space-y-3">
-                  <Link
-                    to="/teams"
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3 transition hover:border-emerald-400/50 dark:border-white/10 dark:bg-white/[0.03]"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <UserAvatar name={userTeam.name} src={userTeam.logoURL} size="md" />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                          {userTeam.name}
-                        </p>
-                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                          Team Leader: {userTeam.leaderName}
-                        </p>
-                      </div>
+                  <div className="flex items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+                    <UserAvatar name={userTeam.name} src={userTeam.logoURL} size="md" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                        {userTeam.name}
+                      </p>
+                      <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                        Team Leader: {userTeam.leaderName}
+                      </p>
                     </div>
-                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-                  </Link>
+                  </div>
 
-                  <Link to="/teams" className="block">
-                    <PrimaryButton variant="secondary" size="sm" fullWidth>
-                      View Team →
+                  <Link to={`/team/${userTeam.id}`} className="block">
+                    <PrimaryButton
+                      variant="secondary"
+                      size="sm"
+                      fullWidth
+                      rightIcon={<ChevronRight className="h-3.5 w-3.5" />}
+                    >
+                      View Team
                     </PrimaryButton>
                   </Link>
                 </div>
@@ -486,9 +574,8 @@ export function ProfilePage() {
             </GlassCard>
           </div>
 
-          {/* Right Column: Compact Tabs + Tab Content */}
+          {/* Right Column: Profile / Teams / Stats Tabs */}
           <div className="space-y-5 lg:col-span-8">
-            {/* Compact Profile Navigation Tabs */}
             <div
               role="tablist"
               aria-label="Profile sections"
@@ -496,7 +583,7 @@ export function ProfilePage() {
             >
               {[
                 { id: 'profile' as const, label: 'Profile', icon: User },
-                { id: 'team' as const, label: 'Team', icon: Users },
+                { id: 'teams' as const, label: 'Teams', icon: Users },
                 { id: 'stats' as const, label: 'Stats', icon: BarChart3 },
               ].map((tab) => {
                 const Icon = tab.icon;
@@ -523,27 +610,36 @@ export function ProfilePage() {
 
             {activeTab === 'profile' && (
               <div className="space-y-5">
-                {/* Personal Information Card */}
+                {isVerified && (
+                  <GlassCard
+                    className="flex flex-wrap items-center justify-between gap-3 border-emerald-400/35 bg-emerald-500/10 p-4 sm:p-5"
+                    glow="emerald"
+                  >
+                    <div className="flex items-start gap-3">
+                      <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                      <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200 sm:text-sm">
+                        Your profile has been verified and is locked. Submit a correction request if
+                        any information needs to be changed.
+                      </p>
+                    </div>
+                    <PrimaryButton
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setCorrectionOpen(true)}
+                    >
+                      Request Correction
+                    </PrimaryButton>
+                  </GlassCard>
+                )}
+
+                {/* Personal Information */}
                 <GlassCard className="p-5 sm:p-6" glow="emerald">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-4 dark:border-white/10">
-                    <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                       Personal Information
-                    </h3>
-                    {isVerified ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                          <Lock className="h-3 w-3" />
-                          Verified Profile Locked
-                        </span>
-                        <PrimaryButton
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setCorrectionOpen(true)}
-                        >
-                          Request Correction
-                        </PrimaryButton>
-                      </div>
-                    ) : (
+                    </h2>
+                    {!isVerified && (
                       <PrimaryButton
                         size="sm"
                         variant="secondary"
@@ -556,226 +652,95 @@ export function ProfilePage() {
                   </div>
 
                   <dl className="mt-4 grid gap-3 sm:grid-cols-2">
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <User className="h-4 w-4 shrink-0 text-emerald-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Full Name
-                        </dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {displayName || 'Not provided'}
-                        </dd>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <User className="h-4 w-4 shrink-0 text-teal-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Username
-                        </dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {username || 'Not set'}
-                        </dd>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <Trophy className="h-4 w-4 shrink-0 text-emerald-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Game Name &amp; Game ID
-                        </dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {gameName || 'Cricket'} • {profile?.playerId ?? 'Pending'}
-                        </dd>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <Calendar className="h-4 w-4 shrink-0 text-teal-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Date of Birth
-                        </dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {formatDisplayDate(dateOfBirth)}
-                          {computedAge !== null ? ` (${computedAge} yrs)` : ''}
-                        </dd>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <Mail className="h-4 w-4 shrink-0 text-blue-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">Email</dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {user?.email || 'Not provided'}
-                        </dd>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <Phone className="h-4 w-4 shrink-0 text-emerald-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Phone Number
-                        </dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {phoneNumber || 'Not provided'}
-                        </dd>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <MapPin className="h-4 w-4 shrink-0 text-teal-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Location
-                        </dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {hometown || 'Not provided'}
-                        </dd>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <Globe className="h-4 w-4 shrink-0 text-blue-500" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Nationality
-                        </dt>
-                        <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                          {nationality || 'Not provided'}
-                        </dd>
-                      </div>
-                    </div>
+                    {personalInfoItems.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <div
+                          key={item.label}
+                          className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]"
+                        >
+                          <Icon className="h-4 w-4 shrink-0 text-emerald-500" />
+                          <div className="min-w-0">
+                            <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.label}
+                            </dt>
+                            <dd
+                              className={`truncate text-sm font-semibold text-slate-900 dark:text-white ${
+                                item.mono ? 'font-mono' : ''
+                              }`}
+                            >
+                              {item.value}
+                            </dd>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </dl>
                 </GlassCard>
 
-                {/* Profile Photo Section */}
-                <GlassCard className="p-5 sm:p-6" glow="teal">
-                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                    Profile Photo
-                  </h3>
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-center gap-3.5">
-                      <UserAvatar name={displayName || user?.email} src={activePhoto} size="lg" />
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                          Your profile photo
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          JPG, PNG up to 5MB
-                        </p>
-                      </div>
-                    </div>
-
-                    {!isVerified ? (
-                      <>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          onChange={handlePhotoSelect}
-                          className="hidden"
-                        />
-                        <PrimaryButton
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          loading={uploadingPhoto}
-                          onClick={() => fileInputRef.current?.click()}
-                          leftIcon={<Upload className="h-3.5 w-3.5" />}
-                        >
-                          {uploadingPhoto ? 'Uploading...' : 'Change Photo'}
-                        </PrimaryButton>
-                      </>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
-                        <Lock className="h-3.5 w-3.5 text-emerald-500" />
-                        Locked After Verification
-                      </span>
-                    )}
-                  </div>
-
-                  {!isVerified && !isCloudinaryUploadConfigured && (
-                    <p className="mt-3 text-xs text-amber-600 dark:text-amber-300">
-                      Set <code>VITE_CLOUDINARY_UPLOAD_PRESET</code> in <code>.env</code> to
-                      enable Cloudinary photo uploads.
-                    </p>
-                  )}
-                </GlassCard>
-
-                {/* Verification Status Card */}
-                <GlassCard
-                  className={`p-5 sm:p-6 ${
-                    isVerified
-                      ? 'border-emerald-400/40 bg-emerald-500/10 dark:bg-emerald-500/10'
-                      : ''
-                  }`}
-                  glow="emerald"
-                >
-                  <div className="flex items-start gap-3.5">
-                    <div
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
-                        isVerified
-                          ? 'bg-emerald-500 text-white'
-                          : 'bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                      }`}
-                    >
-                      {isVerified ? (
-                        <BadgeCheck className="h-6 w-6" />
-                      ) : (
-                        <ShieldAlert className="h-6 w-6 text-amber-500" />
-                      )}
-                    </div>
-                    <div className="flex-1">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Unified Verification Status
+                {/* Private Account Information (Owner Only) */}
+                {(user?.email || phoneNumber) && (
+                  <GlassCard className="p-5 sm:p-6" glow="teal">
+                    <div className="border-b border-slate-200/80 pb-3 dark:border-white/10">
+                      <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                        Account Information
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Private contact details visible only to you and authorized administrators.
                       </p>
-                      <h3 className="mt-0.5 font-display text-base font-bold text-slate-900 dark:text-white">
-                        {isVerified
-                          ? 'Your profile is verified'
-                          : verificationStatus === 'pending'
-                            ? 'Verification is pending review'
-                            : verificationStatus === 'rejected'
-                              ? 'Verification was rejected'
-                              : verificationStatus === 'resubmission_required'
-                                ? 'More information required'
-                                : 'Your profile is not verified'}
-                      </h3>
-                      <div className="mt-2 flex flex-wrap gap-2 text-xs">
-                        <span className="rounded-lg border border-slate-200 bg-white/70 px-2.5 py-1 font-medium text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-200">
-                          User Profile: <strong className="capitalize">{verificationStatus.replace(/_/g, ' ')}</strong>
-                        </span>
-                        <span className="rounded-lg border border-slate-200 bg-white/70 px-2.5 py-1 font-medium text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-200">
-                          Aadhaar ID: <strong className="capitalize">{(profile?.aadhaarStatus ?? 'not_submitted').replace(/_/g, ' ')}</strong>
-                        </span>
-                      </div>
                     </div>
-                  </div>
-                </GlassCard>
+                    <dl className="mt-4 grid gap-3 sm:grid-cols-2">
+                      {user?.email && (
+                        <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <Mail className="h-4 w-4 shrink-0 text-blue-500" />
+                          <div className="min-w-0">
+                            <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Email
+                            </dt>
+                            <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                              {user.email}
+                            </dd>
+                          </div>
+                        </div>
+                      )}
+                      {phoneNumber && (
+                        <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <Phone className="h-4 w-4 shrink-0 text-emerald-500" />
+                          <div className="min-w-0">
+                            <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Phone Number
+                            </dt>
+                            <dd className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                              {phoneNumber}
+                            </dd>
+                          </div>
+                        </div>
+                      )}
+                    </dl>
+                  </GlassCard>
+                )}
 
-                {/* Request / Resubmit Player Verification */}
+                {/* Collapsible Verification Details (Collapsed by default when verified) */}
                 <PlayerVerificationCard completionPercent={completionPercent} />
 
-                {/* Become a Team Leader (requires Verified status) */}
-                <TeamLeaderRequestCard />
-
-                {/* Private Optional Aadhaar Verification */}
+                {/* Private Aadhaar Verification */}
                 <AadhaarVerificationCard />
 
-                {/* Account Deletion (available even after verification lock) */}
-                <GlassCard className="border-rose-400/30 p-5 sm:p-6" glow="none">
+                {/* Account Settings (Delete Account separated from main profile info) */}
+                <GlassCard className="border-rose-400/25 p-5 sm:p-6" glow="none">
+                  <div className="mb-3 border-b border-slate-200/80 pb-3 dark:border-white/10">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Account Settings
+                    </h2>
+                  </div>
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                      <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
                         Delete Account
-                      </h3>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         Permanently deactivate your account and anonymize personal data. Tournament
-                        participation records are retained per policy.
+                        participation records remain retained per policy.
                       </p>
                     </div>
                     <PrimaryButton
@@ -792,32 +757,35 @@ export function ProfilePage() {
               </div>
             )}
 
-            {activeTab === 'team' && (
+            {activeTab === 'teams' && (
               <div className="space-y-5">
                 <GlassCard className="p-5 sm:p-6" glow="teal">
-                  <div className="flex items-center justify-between border-b border-slate-200/80 pb-4 dark:border-white/10">
-                    <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                      My Team
-                    </h3>
-                    <Link to="/teams">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4 dark:border-white/10">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Current Team &amp; Squad
+                    </h2>
+                    <Link to={userTeam ? `/team/${userTeam.id}` : '/teams'}>
                       <PrimaryButton size="sm" variant="secondary">
-                        Open Teams Page
+                        {userTeam ? 'View Team' : 'Explore Teams'}
                       </PrimaryButton>
                     </Link>
                   </div>
 
                   {userTeam ? (
                     <div className="mt-4 space-y-4">
-                      <div className="flex items-center gap-3.5">
-                        <UserAvatar name={userTeam.name} src={userTeam.logoURL} size="lg" />
-                        <div>
-                          <h4 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                            {userTeam.name}
-                          </h4>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {userTeam.town} • Team Leader: {userTeam.leaderName}
-                          </p>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3.5">
+                          <UserAvatar name={userTeam.name} src={userTeam.logoURL} size="lg" />
+                          <div>
+                            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                              {userTeam.name}
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {userTeam.town} • Team Leader: {userTeam.leaderName}
+                            </p>
+                          </div>
                         </div>
+                        <VerificationStatusBadge status={userTeam.verificationStatus} />
                       </div>
 
                       <div className="space-y-2">
@@ -847,11 +815,15 @@ export function ProfilePage() {
                       </div>
                     </div>
                   ) : (
-                    <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                      No team assigned yet.
-                    </p>
+                    <div className="py-8 text-center">
+                      <p className="text-sm text-slate-500 dark:text-slate-400">
+                        No team assigned yet.
+                      </p>
+                    </div>
                   )}
                 </GlassCard>
+
+                <TeamLeaderRequestCard />
 
                 <TeamInvitationsPanel currentTeam={userTeam} availableTeams={allTeams} />
               </div>
@@ -859,32 +831,106 @@ export function ProfilePage() {
 
             {activeTab === 'stats' && (
               <div className="space-y-5">
-                <GlassCard className="p-5 sm:p-6" glow="blue">
-                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                    Cricket Profile &amp; Styles
-                  </h3>
-                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                    <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Batting Style
-                      </p>
-                      <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
-                        {battingStyle || 'Not set'}
+                <GlassCard className="p-5 sm:p-6" glow="emerald">
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Career Statistics
+                  </h2>
+                  <div className="mt-4 grid grid-cols-3 gap-3 text-center">
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Matches</p>
+                      <p className="mt-1 font-display text-2xl font-bold text-slate-900 dark:text-white">
+                        {profile?.matchesPlayed ?? 0}
                       </p>
                     </div>
-                    <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Bowling Style
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Runs</p>
+                      <p className="mt-1 font-display text-2xl font-bold text-slate-900 dark:text-white">
+                        {profile?.totalRuns ?? 0}
                       </p>
-                      <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
-                        {bowlingStyle || 'Not set'}
+                    </div>
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Wickets</p>
+                      <p className="mt-1 font-display text-2xl font-bold text-slate-900 dark:text-white">
+                        {profile?.totalWickets ?? 0}
                       </p>
                     </div>
                   </div>
                 </GlassCard>
 
+                {(cricketRoles.length > 0 || battingStyle || bowlingStyle) && (
+                  <GlassCard className="p-5 sm:p-6" glow="blue">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Playing Profile
+                    </h2>
+                    <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                      {cricketRoles.length > 0 && (
+                        <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">Roles</p>
+                          <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                            {cricketRoles.join(', ')}
+                          </p>
+                        </div>
+                      )}
+                      {battingStyle && (
+                        <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Batting Style
+                          </p>
+                          <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                            {battingStyle}
+                          </p>
+                        </div>
+                      )}
+                      {bowlingStyle && (
+                        <div className="rounded-xl border border-slate-200/70 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.02]">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Bowling Style
+                          </p>
+                          <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                            {bowlingStyle}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </GlassCard>
+                )}
+
+                <GlassCard className="p-5 sm:p-6" glow="teal">
+                  <div className="flex items-center justify-between border-b border-slate-200/80 pb-3 dark:border-white/10">
+                    <h2 className="flex items-center gap-2 font-display text-base font-bold text-slate-900 dark:text-white">
+                      <Trophy className="h-4 w-4 text-emerald-500" />
+                      <span>Tournament Participation ({myTournaments.length})</span>
+                    </h2>
+                  </div>
+                  {myTournaments.length === 0 ? (
+                    <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                      No approved tournament entries recorded yet.
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-2">
+                      {myTournaments.map((app) => (
+                        <Link
+                          key={app.applicationId}
+                          to={`/tournaments/${app.tournamentId}`}
+                          className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 text-xs transition hover:border-emerald-400/50 dark:border-white/10 dark:bg-white/[0.02]"
+                        >
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {app.tournamentName}
+                          </span>
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            Team: {app.teamName}
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </GlassCard>
+
                 <DigitalPlayerCard
                   playerId={profile?.playerId ?? 'CP-PENDING'}
+                  username={username}
+                  gameName={gameName}
+                  teamName={userTeam?.name}
                   displayName={displayName || 'Cricket Player'}
                   photoURL={activePhoto}
                   hometown={hometown}

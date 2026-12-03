@@ -288,6 +288,8 @@ export interface Tournament {
   requireVerifiedTeam: boolean;
   requireVerifiedPlayers: boolean;
   eligibilityNotes?: string;
+  termsText?: string;
+  termsVersion?: string;
   status: TournamentStatus;
   isPublished: boolean;
   registeredTeamsCount: number;
@@ -301,9 +303,14 @@ export interface Tournament {
 export type ApplicationStatus =
   | 'Draft'
   | 'Submitted'
+  | 'Payment Pending'
+  | 'Payment Under Review'
+  | 'Payment Verified'
+  | 'Roster Under Review'
   | 'Under Review'
   | 'Approved'
   | 'Rejected'
+  | 'Resubmission Required'
   | 'Withdrawn'
   | 'Disqualified';
 
@@ -318,14 +325,32 @@ export interface TournamentApplication {
   teamVerificationStatus: VerificationStatus;
   leaderUid: string;
   leaderName: string;
+  leaderPlayerId?: string;
   roster: TeamRosterMember[];
   rosterUids: string[];
+  captainPlayerId?: string;
+  captainName?: string;
+  viceCaptainPlayerId?: string;
+  viceCaptainName?: string;
+  acceptedTerms?: boolean;
+  acceptedTermsVersion?: string;
+  acceptedTermsAt?: string;
   eligibilityPassed: boolean;
   paymentStatus?: PaymentStatus;
   paymentId?: string;
+  transactionId?: string;
+  amount?: number;
+  payerName?: string;
+  registrationReferenceId?: string;
+  rosterLocked?: boolean;
   status: ApplicationStatus;
   rejectionReason?: string;
+  reviewNote?: string;
+  exceptionReason?: string;
+  reviewedBy?: string;
+  reviewedAt?: unknown;
   submittedAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface SiteConfig {
@@ -369,4 +394,5 @@ export interface NotificationItem {
   time: string;
   read: boolean;
   accent?: 'emerald' | 'teal' | 'blue';
+  link?: string;
 }

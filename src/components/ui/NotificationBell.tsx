@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Bell, CheckCheck } from 'lucide-react';
 import {
@@ -28,6 +29,7 @@ const fallbackNotifications: NotificationItem[] = [
 
 export function NotificationBell() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>(fallbackNotifications);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -64,6 +66,7 @@ export function NotificationBell() {
             time: created ? created.toLocaleDateString() : 'Recent',
             read: Boolean(data.read),
             accent: (data.accent as NotificationItem['accent']) ?? 'emerald',
+            link: typeof data.link === 'string' ? data.link : undefined,
           };
         });
         setNotifications(items);
@@ -109,7 +112,7 @@ export function NotificationBell() {
       >
         <Bell className="h-4 w-4" />
         {unreadCount > 0 && (
-          <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-bold text-slate-950 shadow-[0_0_10px_rgba(16,185,129,0.8)]">
+          <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white shadow-[0_0_10px_rgba(244,63,94,0.8)]">
             {unreadCount}
           </span>
         )}
@@ -140,12 +143,20 @@ export function NotificationBell() {
 
             <div className="space-y-1.5 max-h-72 overflow-y-auto">
               {notifications.map((item) => (
-                <div
+                <button
                   key={item.id}
-                  className={`rounded-xl border p-2.5 transition ${
+                  type="button"
+                  onClick={() => {
+                    if (db && user && !item.read && !item.id.startsWith('welcome-')) {
+                      updateDoc(doc(db, 'notifications', item.id), { read: true }).catch(() => {});
+                    }
+                    setOpen(false);
+                    if (item.link) navigate(item.link);
+                  }}
+                  className={`w-full text-left rounded-xl border p-2.5 transition cursor-pointer ${
                     item.read
-                      ? 'border-white/5 bg-white/[0.02] text-slate-400'
-                      : 'border-emerald-500/20 bg-emerald-500/[0.06] text-slate-200'
+                      ? 'border-white/5 bg-white/[0.02] text-slate-400 hover:bg-white/[0.05]'
+                      : 'border-emerald-500/20 bg-emerald-500/[0.06] text-slate-200 hover:bg-emerald-500/[0.12]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -153,7 +164,7 @@ export function NotificationBell() {
                     <span className="text-[10px] text-slate-400">{item.time}</span>
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-300">{item.message}</p>
-                </div>
+                </button>
               ))}
             </div>
           </motion.div>

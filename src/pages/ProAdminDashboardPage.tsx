@@ -3,11 +3,14 @@ import { Link } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
 import {
   addDoc,
+  arrayUnion,
   collection,
   doc,
+  increment,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -51,7 +54,11 @@ import {
   toKolkataInputValue,
 } from '@/utils/player';
 import {
+  generateRegistrationReferenceId,
+  getApplicationStatusDisplay,
   getPaymentStatusDisplay,
+  isApplicationApproved,
+  isPaymentApproved,
   resolvePaymentScreenshotUrl,
 } from '@/utils/payment';
 import type {
@@ -124,6 +131,8 @@ export function ProAdminDashboardPage() {
   const [requireVerifiedTeam, setRequireVerifiedTeam] = useState(true);
   const [requireVerifiedPlayers, setRequireVerifiedPlayers] = useState(true);
   const [eligibilityNotes, setEligibilityNotes] = useState('');
+  const [termsText, setTermsText] = useState('');
+  const [termsVersion, setTermsVersion] = useState('v1.0');
   const [registrationFeeInr, setRegistrationFeeInr] = useState<number>(0);
   const [paymentQrUrl, setPaymentQrUrl] = useState<string | null>(null);
   const [paymentInstructions, setPaymentInstructions] = useState('');
@@ -157,8 +166,8 @@ export function ProAdminDashboardPage() {
       (snap) => {
         const list = snap.docs.map((d) => d.data() as Tournament);
         setTournaments(list);
-        if (list.length > 0 && !selectedTournamentId) {
-          setSelectedTournamentId(list[0].tournamentId);
+        if (list.length > 0) {
+          setSelectedTournamentId((prev) => prev || list[0].tournamentId);
         }
       },
       (err) => {
@@ -213,7 +222,7 @@ export function ProAdminDashboardPage() {
       unsubP();
       unsubPay();
     };
-  }, [selectedTournamentId]);
+  }, []);
 
   const stats = useMemo(() => {
     const totalSlots = tournaments.reduce((acc, t) => acc + (t.maxTeams ?? 0), 0);
@@ -552,6 +561,8 @@ export function ProAdminDashboardPage() {
     setRequireVerifiedTeam(true);
     setRequireVerifiedPlayers(true);
     setEligibilityNotes('');
+    setTermsText('');
+    setTermsVersion('v1.0');
     setRegistrationFeeInr(0);
     setPaymentQrUrl(null);
     setPaymentInstructions('');
@@ -581,6 +592,8 @@ export function ProAdminDashboardPage() {
     setRequireVerifiedTeam(t.requireVerifiedTeam);
     setRequireVerifiedPlayers(t.requireVerifiedPlayers);
     setEligibilityNotes(t.eligibilityNotes ?? '');
+    setTermsText(t.termsText ?? '');
+    setTermsVersion(t.termsVersion ?? 'v1.0');
     setRegistrationFeeInr(t.registrationFeeInr ?? 0);
     setPaymentQrUrl(t.paymentQrUrl ?? null);
     setPaymentInstructions(t.paymentInstructions ?? '');
@@ -664,6 +677,8 @@ export function ProAdminDashboardPage() {
       requireVerifiedTeam,
       requireVerifiedPlayers,
       eligibilityNotes,
+      termsText: termsText.trim(),
+      termsVersion: termsVersion.trim() || 'v1.0',
       registrationFeeInr: Math.max(0, Number(registrationFeeInr) || 0),
       paymentQrUrl,
       paymentInstructions: paymentInstructions.trim(),
@@ -763,12 +778,30 @@ export function ProAdminDashboardPage() {
 
   const handleReviewApp = async (
     applicationId: string,
-    decision: 'Under Review' | 'Approved' | 'Rejected' | 'Disqualified',
+    decision:
+      | 'Under Review'
+      | 'Roster Under Review'
+      | 'Approved'
+      | 'Rejected'
+      | 'Resubmission Required'
+      | 'Disqualified',
     reason = ''
   ) => {
     setActionLoadingId(applicationId);
     setError(null);
     setBanner(null);
+    const trimmedReason = reason.trim();
+    if (
+      (decision === 'Rejected' ||
+        decision === 'Disqualified' ||
+        decision === 'Resubmission Required') &&
+      !trimmedReason
+    ) {
+      setError(`Please enter a clear reason before marking ${decision}.`);
+      setActionLoadingId(null);
+      return;
+    }
+
     try {
       if (functions) {
         try {
@@ -776,7 +809,7 @@ export function ProAdminDashboardPage() {
           await fn({
             applicationId,
             decision,
-            reason,
+            reason: trimmedReason,
             ...(exceptionReason.trim() ? { exceptionReason: exceptionReason.trim() } : {}),
           });
           setReviewingApp(null);
@@ -799,11 +832,166 @@ export function ProAdminDashboardPage() {
       }
 
       if (!db) throw new Error('Firebase Firestore is not configured.');
-      await updateDoc(doc(db, 'tournamentApplications', applicationId), {
-        status: decision,
-        reviewNote: reason,
-        updatedAt: serverTimestamp(),
+      const firestore = db;
+      let txResult: {
+        tournamentId: string;
+        tournamentName: string;
+        teamName: string;
+        leaderUid: string;
+        rosterUids: string[];
+        registrationReferenceId?: string;
+      } | null = null;
+
+      await runTransaction(firestore, async (tx) => {
+        const appRef = doc(firestore, 'tournamentApplications', applicationId);
+        const appSnap = await tx.get(appRef);
+        if (!appSnap.exists()) {
+          throw new Error('Application document not found.');
+        }
+        const appData = appSnap.data() as TournamentApplication;
+        const tourneyRef = doc(firestore, 'tournaments', appData.tournamentId);
+        const tourneySnap = await tx.get(tourneyRef);
+        const tourneyData = tourneySnap.exists()
+          ? (tourneySnap.data() as Tournament)
+          : undefined;
+
+        const wasApproved = isApplicationApproved(appData.status);
+        let regRef = appData.registrationReferenceId;
+
+        if (decision === 'Approved') {
+          const fee = Number(tourneyData?.registrationFeeInr ?? 0);
+          if (fee > 0 && !isPaymentApproved(appData.paymentStatus)) {
+            throw new Error(
+              'Payment must be verified & approved before final application approval.'
+            );
+          }
+          if (
+            !wasApproved &&
+            tourneyData &&
+            (tourneyData.registeredTeamsCount ?? 0) >= (tourneyData.maxTeams ?? 999)
+          ) {
+            throw new Error('Tournament has already reached maximum team capacity.');
+          }
+          if (!regRef) {
+            regRef = generateRegistrationReferenceId(
+              appData.tournamentId,
+              appData.teamId
+            );
+          }
+          tx.update(appRef, {
+            status: 'Approved',
+            reviewNote: trimmedReason,
+            exceptionReason: exceptionReason.trim(),
+            registrationReferenceId: regRef,
+            rosterLocked: true,
+            reviewedBy: user?.uid ?? 'pro_admin',
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (tourneySnap.exists() && !wasApproved) {
+            const rosterUids = Array.isArray(appData.rosterUids)
+              ? appData.rosterUids.filter((id) => !id.startsWith('manual_'))
+              : [];
+            tx.update(tourneyRef, {
+              registeredTeamsCount: increment(1),
+              ...(rosterUids.length > 0
+                ? { registeredPlayerUids: arrayUnion(...rosterUids) }
+                : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          tx.update(appRef, {
+            status: decision,
+            reviewNote: trimmedReason,
+            ...(decision === 'Rejected' ||
+            decision === 'Disqualified' ||
+            decision === 'Resubmission Required'
+              ? { rosterLocked: false }
+              : {}),
+            reviewedBy: user?.uid ?? 'pro_admin',
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (
+            tourneySnap.exists() &&
+            wasApproved &&
+            (decision === 'Rejected' || decision === 'Disqualified')
+          ) {
+            tx.update(tourneyRef, {
+              registeredTeamsCount: Math.max(
+                0,
+                Number(tourneyData?.registeredTeamsCount ?? 1) - 1
+              ),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        txResult = {
+          tournamentId: appData.tournamentId,
+          tournamentName: appData.tournamentName,
+          teamName: appData.teamName,
+          leaderUid: appData.leaderUid,
+          rosterUids: Array.isArray(appData.rosterUids) ? appData.rosterUids : [],
+          registrationReferenceId: regRef,
+        };
       });
+
+      const resolved = txResult as {
+        tournamentId: string;
+        tournamentName: string;
+        teamName: string;
+        leaderUid: string;
+        rosterUids: string[];
+        registrationReferenceId?: string;
+      } | null;
+
+      if (resolved) {
+        const recipients = new Set<string>([resolved.leaderUid]);
+        if (decision === 'Approved') {
+          resolved.rosterUids
+            .filter((uid) => uid && !uid.startsWith('manual_'))
+            .forEach((uid) => recipients.add(uid));
+        }
+
+        await Promise.all(
+          Array.from(recipients).map((recipientUid) =>
+            addDoc(collection(firestore, 'notifications'), {
+              uid: recipientUid,
+              title:
+                decision === 'Approved'
+                  ? 'Tournament Registration Confirmed'
+                  : `Tournament Application: ${decision}`,
+              message:
+                decision === 'Approved'
+                  ? `${resolved.teamName} is officially registered for ${resolved.tournamentName}. Ref: ${resolved.registrationReferenceId}.`
+                  : trimmedReason ||
+                    `${resolved.teamName}'s application for ${resolved.tournamentName} is now ${decision}.`,
+              accent: decision === 'Approved' ? 'emerald' : 'blue',
+              read: false,
+              link: `/tournaments/${resolved.tournamentId}`,
+              createdAt: serverTimestamp(),
+            }).catch(() => {})
+          )
+        );
+
+        await addDoc(collection(firestore, 'auditLogs'), {
+          actorUid: user?.uid ?? 'pro_admin',
+          actorEmail: user?.email ?? '',
+          action: `PRO_ADMIN_APPLICATION_${decision.toUpperCase().replace(/\s+/g, '_')}`,
+          targetId: applicationId,
+          details: {
+            tournamentId: resolved.tournamentId,
+            teamName: resolved.teamName,
+            decision,
+            reason: trimmedReason,
+            registrationReferenceId: resolved.registrationReferenceId ?? null,
+          },
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
       setReviewingApp(null);
       setDecisionReason('');
       setExceptionReason('');
@@ -880,9 +1068,23 @@ export function ProAdminDashboardPage() {
       const appId = `${payment.tournamentId}_${payment.teamId}`;
       const existingApp = applications.find((a) => a.applicationId === appId);
       if (existingApp) {
+        const nextAppStatus = isApplicationApproved(existingApp.status)
+          ? existingApp.status
+          : decision === 'approved'
+            ? 'Payment Verified'
+            : decision === 'under_review'
+              ? 'Payment Under Review'
+              : decision === 'resubmission_required'
+                ? 'Resubmission Required'
+                : 'Payment Pending';
         await updateDoc(doc(db, 'tournamentApplications', appId), {
           paymentStatus: decision,
           paymentId: payment.paymentId,
+          status: nextAppStatus,
+          ...(trimmedReason &&
+          (decision === 'rejected' || decision === 'resubmission_required')
+            ? { reviewNote: trimmedReason }
+            : {}),
           updatedAt: serverTimestamp(),
         });
       }
@@ -1192,6 +1394,33 @@ export function ProAdminDashboardPage() {
                 </label>
               </div>
 
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Terms Version
+                  </label>
+                  <input
+                    type="text"
+                    value={termsVersion}
+                    onChange={(e) => setTermsVersion(e.target.value)}
+                    placeholder="v1.0"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/5"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Tournament Rules &amp; Terms (shown in Step 3 of registration)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={termsText}
+                    onChange={(e) => setTermsText(e.target.value)}
+                    placeholder="Optional tournament-specific rules, match timings, equipment rules, or organizer terms..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/5"
+                  />
+                </div>
+              </div>
+
               {/* Tournament Payment Details */}
               <div className="space-y-4 rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.04] p-4 dark:border-emerald-400/20">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1432,7 +1661,21 @@ export function ProAdminDashboardPage() {
             </p>
           ) : (
             <div className="mt-4 space-y-3">
-              {filteredApps.map((app) => (
+              {filteredApps.map((app) => {
+                const linkedPayment = tournamentPayments.find(
+                  (p) =>
+                    p.paymentId === app.paymentId ||
+                    (p.tournamentId === app.tournamentId && p.teamId === app.teamId)
+                );
+                const appTourney = tournaments.find(
+                  (t) => t.tournamentId === app.tournamentId
+                );
+                const feeInr = Number(appTourney?.registrationFeeInr ?? app.amount ?? 0);
+                const paymentApproved =
+                  feeInr <= 0 || isPaymentApproved(app.paymentStatus);
+                const appBadge = getApplicationStatusDisplay(app.status);
+
+                return (
                 <div
                   key={app.applicationId}
                   className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4 dark:border-white/10 dark:bg-white/[0.03] sm:flex-row sm:items-center"
@@ -1445,8 +1688,10 @@ export function ProAdminDashboardPage() {
                           {app.teamName}
                         </p>
                         <VerificationStatusBadge status={app.teamVerificationStatus} />
-                        <span className="rounded-full border border-blue-400/30 bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-blue-600 dark:text-blue-300">
-                          {app.status}
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${appBadge.badgeClass}`}
+                        >
+                          {appBadge.label}
                         </span>
                         {app.paymentStatus && (
                           <span
@@ -1455,14 +1700,39 @@ export function ProAdminDashboardPage() {
                             Payment: {getPaymentStatusDisplay(app.paymentStatus).label}
                           </span>
                         )}
+                        {app.registrationReferenceId && (
+                          <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            Ref: {app.registrationReferenceId}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         {app.tournamentName} • Leader: {app.leaderName} • {app.roster.length} players
+                        {app.captainName ? ` • C: ${app.captainName}` : ''}
                       </p>
+                      {(app.transactionId || linkedPayment?.transactionId) && (
+                        <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          UTR: {app.transactionId ?? linkedPayment?.transactionId}
+                          {feeInr > 0 ? ` • ₹${feeInr}` : ''}
+                          {typeof app.submittedAt === 'string' && app.submittedAt
+                            ? ` • Submitted ${formatKolkataDateTime(app.submittedAt)}`
+                            : ''}
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    {linkedPayment && (
+                      <PrimaryButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleOpenPaymentScreenshot(linkedPayment)}
+                        leftIcon={<Eye className="h-3.5 w-3.5" />}
+                      >
+                        Screenshot
+                      </PrimaryButton>
+                    )}
                     <PrimaryButton
                       size="sm"
                       variant="secondary"
@@ -1476,6 +1746,7 @@ export function ProAdminDashboardPage() {
                     {app.status !== 'Approved' && (
                       <PrimaryButton
                         size="sm"
+                        disabled={!paymentApproved}
                         loading={actionLoadingId === app.applicationId}
                         onClick={() => handleReviewApp(app.applicationId, 'Approved')}
                         leftIcon={<Check className="h-3.5 w-3.5" />}
@@ -1485,7 +1756,8 @@ export function ProAdminDashboardPage() {
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </GlassCard>
@@ -1857,17 +2129,39 @@ export function ProAdminDashboardPage() {
       </div>
 
       {/* Full Roster & Decision Modal */}
-      {reviewingApp && (
+      {reviewingApp && (() => {
+        const modalPayment = tournamentPayments.find(
+          (p) =>
+            p.paymentId === reviewingApp.paymentId ||
+            (p.tournamentId === reviewingApp.tournamentId &&
+              p.teamId === reviewingApp.teamId)
+        );
+        const modalTourney = tournaments.find(
+          (t) => t.tournamentId === reviewingApp.tournamentId
+        );
+        const modalFee = Number(
+          modalTourney?.registrationFeeInr ?? reviewingApp.amount ?? 0
+        );
+        const modalPaymentApproved =
+          modalFee <= 0 || isPaymentApproved(reviewingApp.paymentStatus);
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             onClick={() => setReviewingApp(null)}
             className="fixed inset-0 bg-black/70 backdrop-blur-sm"
           />
-          <div className="relative z-10 max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]">
+          <div className="relative z-10 max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/15 dark:bg-[#07101f]">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
-              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                {reviewingApp.teamName} — Roster Review
-              </h3>
+              <div>
+                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  {reviewingApp.teamName} — Registration Review
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {reviewingApp.tournamentName} • Leader: {reviewingApp.leaderName}
+                  {reviewingApp.leaderPlayerId ? ` (${reviewingApp.leaderPlayerId})` : ''}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setReviewingApp(null)}
@@ -1877,18 +2171,87 @@ export function ProAdminDashboardPage() {
               </button>
             </div>
 
+            <div className="mt-3 grid gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-white/10 dark:bg-white/[0.03] sm:grid-cols-2">
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">App Status: </span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {reviewingApp.status}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Payment: </span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {getPaymentStatusDisplay(reviewingApp.paymentStatus).label}
+                  {modalFee > 0 ? ` (₹${modalFee})` : ' (Free)'}
+                </span>
+              </div>
+              {(reviewingApp.transactionId || modalPayment?.transactionId) && (
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">UTR / Ref: </span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                    {reviewingApp.transactionId ?? modalPayment?.transactionId}
+                  </span>
+                </div>
+              )}
+              {reviewingApp.captainName && (
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Captain / VC: </span>
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {reviewingApp.captainName}
+                    {reviewingApp.viceCaptainName ? ` / ${reviewingApp.viceCaptainName}` : ''}
+                  </span>
+                </div>
+              )}
+              {reviewingApp.acceptedTerms && (
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Terms: </span>
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-300">
+                    Accepted ({reviewingApp.acceptedTermsVersion ?? 'v1.0'})
+                  </span>
+                </div>
+              )}
+              {modalPayment && (
+                <div>
+                  <PrimaryButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => handleOpenPaymentScreenshot(modalPayment)}
+                    leftIcon={<Eye className="h-3.5 w-3.5" />}
+                  >
+                    View Payment Proof
+                  </PrimaryButton>
+                </div>
+              )}
+            </div>
+
+            {!modalPaymentApproved && (
+              <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                Payment must be verified &amp; approved in Tournament Payment Verification before approving this application.
+              </div>
+            )}
+
             <div className="mt-4 space-y-2">
               {reviewingApp.roster.map((m) => (
                 <div
                   key={m.playerId}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.03]"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <UserAvatar name={m.displayName} src={m.photoURL} size="sm" />
                     <span className="font-semibold text-slate-900 dark:text-white">
                       {m.displayName}
                     </span>
                     <span className="font-mono text-[10px] text-slate-400">{m.playerId}</span>
+                    {reviewingApp.captainPlayerId === m.playerId && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                        C
+                      </span>
+                    )}
+                    {reviewingApp.viceCaptainPlayerId === m.playerId && (
+                      <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-bold text-blue-600 dark:text-blue-300">
+                        VC
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <VerificationStatusBadge
@@ -1912,7 +2275,7 @@ export function ProAdminDashboardPage() {
               rows={2}
               value={decisionReason}
               onChange={(e) => setDecisionReason(e.target.value)}
-              placeholder="Reason (required for Rejection or Disqualification)..."
+              placeholder="Reason (required for Resubmission, Rejection, or Disqualification)..."
               className="mt-4 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs dark:border-white/10 dark:bg-white/5"
             />
             <input
@@ -1929,10 +2292,24 @@ export function ProAdminDashboardPage() {
                 variant="secondary"
                 loading={actionLoadingId === reviewingApp.applicationId}
                 onClick={() =>
-                  handleReviewApp(reviewingApp.applicationId, 'Under Review')
+                  handleReviewApp(reviewingApp.applicationId, 'Roster Under Review')
                 }
               >
-                Mark Under Review
+                Roster Under Review
+              </PrimaryButton>
+              <PrimaryButton
+                size="sm"
+                variant="secondary"
+                loading={actionLoadingId === reviewingApp.applicationId}
+                onClick={() =>
+                  handleReviewApp(
+                    reviewingApp.applicationId,
+                    'Resubmission Required',
+                    decisionReason
+                  )
+                }
+              >
+                Request Resubmission
               </PrimaryButton>
               <PrimaryButton
                 size="sm"
@@ -1950,16 +2327,18 @@ export function ProAdminDashboardPage() {
               </PrimaryButton>
               <PrimaryButton
                 size="sm"
+                disabled={!modalPaymentApproved}
                 loading={actionLoadingId === reviewingApp.applicationId}
                 onClick={() => handleReviewApp(reviewingApp.applicationId, 'Approved')}
                 leftIcon={<BadgeCheck className="h-3.5 w-3.5" />}
               >
-                Approve Team
+                Approve &amp; Lock Squad
               </PrimaryButton>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Pre-Verification Edit Player Modal */}
       {editingPlayer && editingPlayer.verificationStatus !== 'verified' && (

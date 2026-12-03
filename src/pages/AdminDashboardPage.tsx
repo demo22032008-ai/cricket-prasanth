@@ -171,42 +171,67 @@ export function AdminDashboardPage() {
   useEffect(() => {
     if (!db) return;
 
-    const unsubU = onSnapshot(collection(db, 'users'), (snap) => {
-      setUsers(snap.docs.map((d) => d.data() as UserProfile));
-    });
-    const unsubP = onSnapshot(collection(db, 'publicPlayers'), (snap) => {
-      setPlayers(snap.docs.map((d) => d.data() as PublicPlayerProfile));
-    });
-    const unsubT = onSnapshot(collection(db, 'teams'), (snap) => {
-      setTeams(
-        snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) }))
-      );
-    });
-    const unsubCfg = onSnapshot(doc(db, 'siteConfig', 'public'), (snap) => {
-      if (snap.exists()) {
-        const cfg = snap.data() as SiteConfig;
-        if (cfg.websiteName) setWebsiteName(cfg.websiteName);
-        if (cfg.welcomeMessage) setWelcomeMessage(cfg.welcomeMessage);
-        if (cfg.aboutText) setAboutText(cfg.aboutText);
-        if (cfg.termsText) setTermsText(cfg.termsText);
-        if (typeof cfg.teamCreationFeeInr === 'number' && cfg.teamCreationFeeInr >= 0) {
-          setTeamCreationFeeInr(cfg.teamCreationFeeInr);
+    const unsubU = onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        setUsers(snap.docs.map((d) => d.data() as UserProfile));
+      },
+      (err) => setError(err.message || 'Failed to load users.')
+    );
+    const unsubP = onSnapshot(
+      collection(db, 'publicPlayers'),
+      (snap) => {
+        setPlayers(snap.docs.map((d) => d.data() as PublicPlayerProfile));
+      },
+      (err) => setError(err.message || 'Failed to load players.')
+    );
+    const unsubT = onSnapshot(
+      collection(db, 'teams'),
+      (snap) => {
+        setTeams(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) }))
+        );
+      },
+      (err) => setError(err.message || 'Failed to load teams.')
+    );
+    const unsubCfg = onSnapshot(
+      doc(db, 'siteConfig', 'public'),
+      (snap) => {
+        if (snap.exists()) {
+          const cfg = snap.data() as SiteConfig;
+          if (cfg.websiteName) setWebsiteName(cfg.websiteName);
+          if (cfg.welcomeMessage) setWelcomeMessage(cfg.welcomeMessage);
+          if (cfg.aboutText) setAboutText(cfg.aboutText);
+          if (cfg.termsText) setTermsText(cfg.termsText);
+          if (typeof cfg.teamCreationFeeInr === 'number' && cfg.teamCreationFeeInr >= 0) {
+            setTeamCreationFeeInr(cfg.teamCreationFeeInr);
+          }
+          setTeamCreationQrUrl(cfg.teamCreationQrUrl ?? null);
+          setTeamCreationPaymentInstructions(cfg.teamCreationPaymentInstructions ?? '');
         }
-        setTeamCreationQrUrl(cfg.teamCreationQrUrl ?? null);
-        setTeamCreationPaymentInstructions(cfg.teamCreationPaymentInstructions ?? '');
-      }
-    });
-    const unsubLR = onSnapshot(collection(db, 'teamLeaderRequests'), (snap) => {
-      setLeaderRequests(snap.docs.map((d) => d.data() as TeamLeaderRequest));
-    });
-    const unsubMR = onSnapshot(collection(db, 'teamMembershipRequests'), (snap) => {
-      setMembershipRequests(snap.docs.map((d) => d.data() as TeamMembershipChangeRequest));
-    });
+      },
+      () => {}
+    );
+    const unsubLR = onSnapshot(
+      collection(db, 'teamLeaderRequests'),
+      (snap) => {
+        setLeaderRequests(snap.docs.map((d) => d.data() as TeamLeaderRequest));
+      },
+      () => {}
+    );
+    const unsubMR = onSnapshot(
+      collection(db, 'teamMembershipRequests'),
+      (snap) => {
+        setMembershipRequests(snap.docs.map((d) => d.data() as TeamMembershipChangeRequest));
+      },
+      () => {}
+    );
     const unsubPay = onSnapshot(
       query(collection(db, 'teamPayments'), orderBy('submittedAt', 'desc')),
       (snap) => {
         setTeamPayments(snap.docs.map((d) => d.data() as TeamPaymentRecord));
-      }
+      },
+      () => {}
     );
     const unsubHist = onSnapshot(
       query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(50)),
@@ -214,7 +239,8 @@ export function AdminDashboardPage() {
         setHistoryLogs(
           snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditHistoryItem, 'id'>) }))
         );
-      }
+      },
+      () => {}
     );
 
     return () => {

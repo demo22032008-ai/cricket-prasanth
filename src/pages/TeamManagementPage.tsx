@@ -6,7 +6,6 @@ import {
   collection,
   doc,
   onSnapshot,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -46,7 +45,9 @@ import { formatKolkataDateTime } from '@/utils/player';
 import {
   ALLOWED_SCREENSHOT_TYPES,
   MAX_SCREENSHOT_BYTES,
+  getApplicationStatusDisplay,
   getPaymentStatusDisplay,
+  isApplicationApproved,
   isPaymentApproved,
   normalizeTransactionId,
   uploadRestrictedPaymentScreenshot,
@@ -58,6 +59,7 @@ import type {
   TeamInvitation,
   TeamPaymentRecord,
   Tournament,
+  TournamentApplication,
 } from '@/types';
 
 const gameCategories = ['Cricket', 'Leather Ball Cricket', 'Tennis Ball Cricket', 'Box Cricket'];
@@ -73,6 +75,7 @@ export function TeamManagementPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [sentInvites, setSentInvites] = useState<TeamInvitation[]>([]);
   const [teamPayments, setTeamPayments] = useState<TeamPaymentRecord[]>([]);
+  const [myTournamentApps, setMyTournamentApps] = useState<TournamentApplication[]>([]);
   const [feeAmount, setFeeAmount] = useState(499);
   const [teamCreationQrUrl, setTeamCreationQrUrl] = useState<string | null>(null);
   const [teamCreationInstructions, setTeamCreationInstructions] = useState('');
@@ -106,25 +109,41 @@ export function TeamManagementPage() {
   useEffect(() => {
     if (!db) return;
 
-    const unsubTeams = onSnapshot(collection(db, 'teams'), (snap) => {
-      setTeams(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) })));
-    });
-    const unsubPlayers = onSnapshot(collection(db, 'publicPlayers'), (snap) => {
-      setPlayers(snap.docs.map((d) => d.data() as PublicPlayerProfile));
-    });
-    const unsubT = onSnapshot(collection(db, 'tournaments'), (snap) => {
-      setTournaments(snap.docs.map((d) => d.data() as Tournament));
-    });
-    const unsubCfg = onSnapshot(doc(db, 'siteConfig', 'public'), (snap) => {
-      if (snap.exists()) {
-        const cfg = snap.data() as SiteConfig;
-        if (typeof cfg.teamCreationFeeInr === 'number' && cfg.teamCreationFeeInr >= 0) {
-          setFeeAmount(cfg.teamCreationFeeInr);
+    const unsubTeams = onSnapshot(
+      collection(db, 'teams'),
+      (snap) => {
+        setTeams(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CricketTeam, 'id'>) })));
+      },
+      (err) => setError(err.message || 'Failed to load teams.')
+    );
+    const unsubPlayers = onSnapshot(
+      collection(db, 'publicPlayers'),
+      (snap) => {
+        setPlayers(snap.docs.map((d) => d.data() as PublicPlayerProfile));
+      },
+      (err) => setError(err.message || 'Failed to load players.')
+    );
+    const unsubT = onSnapshot(
+      collection(db, 'tournaments'),
+      (snap) => {
+        setTournaments(snap.docs.map((d) => d.data() as Tournament));
+      },
+      (err) => setError(err.message || 'Failed to load tournaments.')
+    );
+    const unsubCfg = onSnapshot(
+      doc(db, 'siteConfig', 'public'),
+      (snap) => {
+        if (snap.exists()) {
+          const cfg = snap.data() as SiteConfig;
+          if (typeof cfg.teamCreationFeeInr === 'number' && cfg.teamCreationFeeInr >= 0) {
+            setFeeAmount(cfg.teamCreationFeeInr);
+          }
+          setTeamCreationQrUrl(cfg.teamCreationQrUrl ?? null);
+          setTeamCreationInstructions(cfg.teamCreationPaymentInstructions ?? '');
         }
-        setTeamCreationQrUrl(cfg.teamCreationQrUrl ?? null);
-        setTeamCreationInstructions(cfg.teamCreationPaymentInstructions ?? '');
-      }
-    });
+      },
+      () => {}
+    );
 
     return () => {
       unsubTeams();
@@ -139,34 +158,53 @@ export function TeamManagementPage() {
     [teams, user]
   );
 
+  const myAssignedTeamId = myAssignedTeam?.id ?? null;
+
   const myMemberTeam = useMemo(
     () => (user ? teams.find((t) => t.rosterUids?.includes(user.uid)) ?? null : null),
     [teams, user]
   );
 
   useEffect(() => {
-    if (!db || !user || !myAssignedTeam) return;
+    if (!db || !user?.uid || !myAssignedTeamId) return;
     const unsubInv = onSnapshot(
-      query(collection(db, 'teamInvitations'), where('teamId', '==', myAssignedTeam.id)),
+      query(collection(db, 'teamInvitations'), where('teamId', '==', myAssignedTeamId)),
       (snap) => {
         setSentInvites(snap.docs.map((d) => d.data() as TeamInvitation));
-      }
+      },
+      () => {}
     );
     const unsubPay = onSnapshot(
-      query(
-        collection(db, 'teamPayments'),
-        where('teamId', '==', myAssignedTeam.id),
-        orderBy('submittedAt', 'desc')
-      ),
+      query(collection(db, 'teamPayments'), where('teamId', '==', myAssignedTeamId)),
       (snap) => {
-        setTeamPayments(snap.docs.map((d) => d.data() as TeamPaymentRecord));
-      }
+        const list = snap.docs.map((d) => d.data() as TeamPaymentRecord);
+        list.sort((a, b) => String(b.submittedAt ?? '').localeCompare(String(a.submittedAt ?? '')));
+        setTeamPayments(list);
+      },
+      () => {}
     );
     return () => {
       unsubInv();
       unsubPay();
     };
-  }, [user, myAssignedTeam]);
+  }, [user?.uid, myAssignedTeamId]);
+
+  useEffect(() => {
+    if (!db || !user?.uid) {
+      setMyTournamentApps([]);
+      return;
+    }
+    const unsubApps = onSnapshot(
+      query(collection(db, 'tournamentApplications'), where('leaderUid', '==', user.uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as TournamentApplication);
+        list.sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
+        setMyTournamentApps(list);
+      },
+      () => {}
+    );
+    return () => unsubApps();
+  }, [user?.uid]);
 
   useEffect(() => {
     if (myAssignedTeam) {
@@ -1251,11 +1289,77 @@ export function TeamManagementPage() {
                   </div>
                 </div>
 
-                {/* Available Tournaments for Team Leader */}
+                {/* My Tournament Registrations */}
                 <div className="border-t border-slate-200/80 pt-4 dark:border-white/10">
-                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                    Apply to Available Tournaments
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      My Tournament Registrations
+                    </h3>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      {myTournamentApps.length} application{myTournamentApps.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+
+                  {myTournamentApps.length > 0 && (
+                    <div className="mt-3 space-y-2.5">
+                      {myTournamentApps.map((app) => {
+                        const appBadge = getApplicationStatusDisplay(app.status);
+                        const approved = isApplicationApproved(app.status);
+                        return (
+                          <div
+                            key={app.applicationId}
+                            className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs dark:border-white/10 dark:bg-white/[0.02] sm:flex-row sm:items-center"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                  {app.tournamentName}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${appBadge.badgeClass}`}
+                                >
+                                  {appBadge.label}
+                                </span>
+                                {app.paymentStatus && (
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getPaymentStatusDisplay(app.paymentStatus).badgeClass}`}
+                                  >
+                                    Payment: {getPaymentStatusDisplay(app.paymentStatus).label}
+                                  </span>
+                                )}
+                                {approved && app.registrationReferenceId && (
+                                  <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                    Ref: {app.registrationReferenceId}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {app.roster.length} players
+                                {app.captainName ? ` • C: ${app.captainName}` : ''}
+                                {app.viceCaptainName ? ` • VC: ${app.viceCaptainName}` : ''}
+                                {app.transactionId ? ` • UTR: ${app.transactionId}` : ''}
+                                {app.rosterLocked ? ' • Squad Locked' : ''}
+                              </p>
+                              {app.reviewNote && (
+                                <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                                  Reviewer note: {app.reviewNote}
+                                </p>
+                              )}
+                            </div>
+                            <Link to={`/tournaments/${app.tournamentId}`}>
+                              <PrimaryButton size="sm" variant="secondary">
+                                {approved ? 'View Receipt' : 'Manage Registration'}
+                              </PrimaryButton>
+                            </Link>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <h4 className="mt-4 font-display text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Available Published Tournaments
+                  </h4>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {tournaments
                       .filter((t) => t.isPublished)

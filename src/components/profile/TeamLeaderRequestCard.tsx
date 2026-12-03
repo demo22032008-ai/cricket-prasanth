@@ -23,20 +23,24 @@ export function TeamLeaderRequestCard() {
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!db || !user) return;
-    const unsub = onSnapshot(doc(db, 'teamLeaderRequests', user.uid), (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as TeamLeaderRequest;
-        setExistingRequest(data);
-        setProposedTeamName((prev) => prev || data.proposedTeamName || '');
-        setTown((prev) => prev || data.town || '');
-        if (data.gameCategory) setGameCategory(data.gameCategory);
-      } else {
-        setExistingRequest(null);
-      }
-    });
+    if (!db || !user?.uid) return;
+    const unsub = onSnapshot(
+      doc(db, 'teamLeaderRequests', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as TeamLeaderRequest;
+          setExistingRequest(data);
+          setProposedTeamName((prev) => prev || data.proposedTeamName || '');
+          setTown((prev) => prev || data.town || '');
+          if (data.gameCategory) setGameCategory(data.gameCategory);
+        } else {
+          setExistingRequest(null);
+        }
+      },
+      () => {}
+    );
     return () => unsub();
-  }, [user]);
+  }, [user?.uid]);
 
   if (isTeamLeader || isAdmin) {
     return null;

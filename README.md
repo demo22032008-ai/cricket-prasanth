@@ -1,156 +1,243 @@
-# Cricket Community Website — Player Verification, Teams & Tournament Registration
+# Cricket Community Website (`CricPulse`)
 
-A React, TypeScript, and Firebase web application for managing cricket community player profiles, Admin identity verification (including restricted Aadhaar verification), Team Leader squad creation, and Pro Admin tournament registration.
+A full-stack **React 19, TypeScript, Tailwind CSS v4, and Firebase** platform for cricket community management—featuring a mobile-first dark sports UI, verified player identities, restricted Aadhaar verification, Team Leader squad workflows, **Manual UPI QR code payments with Admin verification**, and Pro Admin tournament management.
 
 ---
 
 ## Tech Stack
 
-- **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, React Router v7, Framer Motion, Lucide Icons, `qrcode.react`
-- **Backend / Database:** Firebase Authentication (Google + Email/Password), Cloud Firestore, Firebase Storage, Firebase Cloud Functions v2 (with Firestore rule-backed Spark-plan fallbacks)
-- **Media Uploads:** Cloudinary (profile photos, team logos, tournament banners)
+- **Frontend:** React 19, TypeScript (`~5.7.2`), Vite 6, Tailwind CSS v4, React Router v7, Framer Motion, Lucide Icons, `qrcode.react`
+- **Backend / Database:** Firebase Authentication (Google + Email/Password), Cloud Firestore (`experimentalForceLongPolling`), Firebase Storage, Firebase Cloud Functions v2 (with Firestore rule-backed Spark-plan fallbacks where permitted)
+- **Media Uploads:** Cloudinary unsigned uploads (`src/config/cloudinary.ts`) for profile photos, team logos, tournament banners, and Admin/Tournament UPI QR codes
+- **Private Proofs:** Firebase Storage (`privateAadhaar/`, `privatePayments/`) with compressed private Firestore fallbacks
+
+---
+
+## Design System & Navigation Architecture
+
+- **Visual Theme:** Dark navy canvas (`#020B16`), glassmorphism cards (`#071526` / `#0B1B30`), glowing emerald (`#00E6A0` / `#00FFC3`) primary accents, light/dark toggle (`ThemeContext`), and custom stadium hero banners in `public/images/`.
+- **Single Primary Navigation (`DashboardLayout`):**
+  - **Desktop (`lg:`+):** Persistent sticky left `Sidebar` with active-route highlights and role-based links (`Admin Panel`, `Pro Admin Panel`, `Team Leader Panel`).
+  - **Sticky Top Header (`Navbar`):** Hamburger drawer toggle (mobile), glowing trophy icon + two-line `Cricket / Community` brand, `ThemeToggle`, `NotificationBell` (with unread count), and user avatar dropdown menu (`My Profile`, Admin/Pro Admin shortcuts, `Sign Out`). No duplicate horizontal page link bar.
+  - **Mobile (`< lg`):** Slide-out `Sidebar` drawer + fixed 4-item bottom navigation bar (`Home`, `Search`, `Tournaments`, `Profile`) with safe-area padding (`pb-safe`).
+
+---
+
+## Application Routes (`src/App.tsx`)
+
+| Route | Component | Access | Purpose |
+| :--- | :--- | :--- | :--- |
+| `/` | `HomePage` | Public | Hero carousel, live Firestore stats, Featured Teams strip, Upcoming Tournaments cards, Join Community CTA, About & Terms summary |
+| `/login` | `LoginPage` | Public | Email/Password & Google Sign-In |
+| `/register` | `RegisterPage` | Public | Account creation & auto player profile bootstrap |
+| `/players` | `PlayersPage` | Public | Search Players by Name, Username, Player ID, or Game ID; filter by Game, Team & Verified status |
+| `/player/:playerId` | `PublicPlayerPage` | Public | View-only sanitized player profile, stats, tournament history & `DigitalPlayerCard` QR |
+| `/teams` | `TeamManagementPage` | Public / Leader | Community teams directory + Team Leader squad creation, Manual UPI QR fee payment, invitations & verification submission |
+| `/team/:teamId` | `PublicTeamPage` | Public | Public team profile, verified squad roster & approved tournament history |
+| `/tournaments` | `TournamentsPage` | Public | Published tournaments directory |
+| `/tournaments/:tournamentId` | `TournamentDetailPage` | Public / Leader | Tournament schedule/deadlines, per-tournament Manual UPI QR registration payment & squad application |
+| `/about` | `AboutPage` | Public | Community About information (`siteConfig/public`) |
+| `/terms` | `TermsPage` | Public | Community Terms and Conditions (`siteConfig/public`) |
+| `/mobile-card` | `MobileProfileCardPage` | Public | Compact dark glassmorphism mobile player card preview |
+| `/profile` | `ProfilePage` | Protected | Clean 3-tab Player Profile Dashboard (`Profile`, `Teams`, `Stats`), verification details, private Aadhaar submission, correction requests & Delete Account |
+| `/admin` | `AdminDashboardPage` | Admin | Player verifications, Team Leader requests, Teams, Membership requests, Team Payment verification, Private Aadhaar queue, Verification History & Global QR/Site Settings |
+| `/pro-admin` | `ProAdminDashboardPage` | Pro Admin | Tournament create/edit/publish/lock, per-tournament UPI QR configuration, Tournament Payment Verification, Application Roster review & One-Click Role Switcher |
 
 ---
 
 ## User Roles & Permissions
 
-| Role | Access & Capabilities |
+| Role | Capabilities & Restrictions |
 | :--- | :--- |
-| **User / Player (`user`)** | Sign in with Google/Email, complete profile, submit profile verification & optional private Aadhaar documents, search players, view public profiles, apply for **Become a Team Leader** once verified, request corrections when verified, or delete account. |
-| **Team Leader (`team_leader`)** | All Player permissions + create/manage their team (`TeamManagementPage`), upload logo, add **only Verified players** to their squad, and apply to published tournaments. Cannot view other users' private email/phone/DOB/Aadhaar details. |
-| **Normal Admin (`admin`)** | Review player verifications (**Verify**, **Request Resubmission**, **Reject**), inspect full user & private Aadhaar submissions (`AadhaarReviewPanel`, `PrivateUserInspectorModal`), review **Team Leader Requests**, manage players/teams, view **Verification History**, and edit public site content (`Home`, `About`, `Terms`). |
-| **Pro Admin (`pro_admin`)** | Tournament Organizer & highest role. Create/edit/publish/lock tournaments (`ProAdminDashboardPage`), review team applications & rosters, inspect full player & verified Aadhaar details for tournament eligibility, and switch any user's role in one click (**User**, **Team Leader**, **Admin**, **Admin + Aadhaar**, **Pro Admin**). |
+| **User / Player (`user`)** | Complete profile, submit profile verification & optional private Aadhaar verification, search players/teams, respond to team invitations, apply to **Become a Team Leader** once verified, submit verified-profile **Request Correction**, or permanently **Delete Account** (re-auth + anonymize). |
+| **Team Leader (`team_leader`)** | All Player permissions + create team draft, submit **Manual UPI QR Team Creation Fee**, invite **Verified players only** (enforcing one active team per player), submit team for Admin verification, pay **per-tournament registration QR fee**, and submit tournament rosters. Cannot view other users' private contact details, DOB, or Aadhaar documents. |
+| **Normal Admin (`admin`)** | Status-driven player review (**Verify**, **Request Resubmission**, **Reject**, **Edit**, **Deactivate/Reactivate**), inspect full user details (`PrivateUserInspectorModal`), review private Aadhaar submissions when `canVerifyAadhaar` is enabled (`AadhaarReviewPanel`), approve/reject **Team Leader Requests**, approve/reject **Team Creation Payments** and **Teams**, resolve player removal/transfer requests, audit `auditLogs`, and configure global `siteConfig/public` (including **Team Creation Fee & Official Admin UPI QR**). |
+| **Pro Admin (`pro_admin`)** | Full Tournament Organizer & highest administrative control: create/edit/publish/lock tournaments (Asia/Kolkata IST deadlines), configure **per-tournament registration fee & UPI QR**, review/approve/reject/request resubmission for **Tournament Registration Payments**, inspect full player & Aadhaar details for tournament eligibility, approve/reject/disqualify applications, manage player verification actions, and switch user roles with one click (**User**, **Team Leader**, **Admin**, **Admin + Aadhaar**, **Pro Admin**). |
 
 ---
 
-## End-to-End Project Flow
+## End-to-End Workflows
 
 ```mermaid
 flowchart TD
-  A["1. Google Login / Register (/login, /register)"] --> B["2. Complete User Profile (/profile)"]
+  A["1. Sign In / Register (/login, /register)"] --> B["2. Complete Profile & Stats (/profile)"]
   B --> C["3. Submit Identity Verification & Optional Private Aadhaar"]
   C --> D["4. Normal Admin Review (/admin)"]
-  D -->|More Info Needed| E["Status: Resubmission Required"]
-  D -->|Not Approved| F["Status: Rejected (with Reason)"]
-  D -->|Approved| G["Status: Verified (Profile Permanently Locked)"]
-  G --> H["Public Player Card & Search (/players, /player/:playerId)"]
-  G --> I["Delete Account Option (Re-Auth + Anonymize)"]
-  G --> J["5. Verified Player Selects 'Become a Team Leader'"]
-  J --> K["6. Normal Admin Approves Team Leader Request (/admin)"]
-  K --> L["7. Team Leader Creates Team & Adds Verified Players Only (/teams)"]
-  L --> M["8. Pro Admin Creates Tournament (/pro-admin)"]
-  L --> N["9. Team Applies for Tournament (/tournaments/:tournamentId)"]
-  N --> O["10. Pro Admin Reviews Roster & Full Player/Aadhaar Details (/pro-admin)"]
-  O -->|Approved| P["Team Confirmed in Tournament"]
+  D -->|Approved| E["Verified Player (Profile Locked; Correction Request / Delete Available)"]
+  E --> F["5. Apply to Become Team Leader (TeamLeaderRequestCard)"]
+  F --> G["6. Normal Admin Approves Team Leader (/admin)"]
+  G --> H["7. Create Team Draft & Scan Global Admin UPI QR (/teams)"]
+  H --> I["Submit UTR + Private Payment Screenshot -> Status: submitted"]
+  I --> J["8. Normal Admin Verifies Screenshot & Approves Payment (/admin)"]
+  J --> K["Team Activated -> Invite Verified Players & Submit Team for Verification"]
+  K --> L["9. Team Admin-Verified (/admin)"]
+  L --> M["10. Pro Admin Creates Tournament & Uploads Tournament UPI QR (/pro-admin)"]
+  L --> N["11. Team Leader Scans Tournament QR & Submits UTR + Screenshot (/tournaments/:id)"]
+  N --> O["12. Pro Admin Approves Payment & Squad Application (/pro-admin)"]
+  O --> P["Team Confirmed in Tournament"]
 ```
 
-### Step-by-Step Workflow
+### Detailed Feature Breakdown
 
-1. **Authentication (`/login`, `/register`)**
-   - Users sign in with Google or Email/Password (`AuthContext.tsx`).
-   - New accounts automatically receive a `users/{uid}` document (`role: 'user'`, unique `playerId` e.g. `CP-2026-XXXXXX`) and a sanitized `publicPlayers/{playerId}` document.
-
-2. **Profile Setup & Verification (`/profile`)**
-   - Users fill in **Full Name**, **Username**, **Profile Photo**, **Phone Number**, **Date of Birth**, **Location**, **Nationality**, **Game Name**, and cricket roles/styles.
-   - Users submit **Identity Verification** (`PlayerVerificationCard.tsx`) with consent confirmation, and optionally submit **Private Aadhaar Verification** (`AadhaarVerificationCard.tsx` using Masked Last 4 Digits or Full 12-Digit + Front/Back images).
-   - Once Aadhaar is submitted, the Aadhaar upload form disables/locks and both **User Profile** and **Aadhaar ID** statuses update together in real time.
-
-3. **Normal Admin Review (`/admin`)**
-   - Normal Admins filter players by **Pending**, **Verified**, **Rejected**, **Resubmission**, or **Incomplete** and search by name/Player ID/hometown.
-   - Admins can **Verify**, **Resubmit** (with reason), **Reject** (with reason), inspect **Full Details** (`PrivateUserInspectorModal`), review private Aadhaar queues (`AadhaarReviewPanel`), approve/reject **Team Leader Requests**, and audit **Verification History** (`auditLogs`).
-
-4. **Verified Profile Lock & Public Search (`/players`, `/player/:playerId`)**
+1. **Profile Verification, Locking & Privacy (`/profile`, `/player/:playerId`)**
+   - Unverified players can edit details and upload a profile photo to Cloudinary.
+   - `PlayerVerificationCard` displays a collapsible **Verification Details** section (collapsed by default once verified).
+   - `AadhaarVerificationCard` lets players optionally submit Masked (last 4 digits) or Full 12-digit Aadhaar with private Front/Back images; once verified, it shows `"Aadhaar verification completed."` with a single `Verified` badge and exposes zero Aadhaar numbers, URLs, or images.
    - Once `verificationStatus === 'verified'`:
-     - All profile edit buttons (**Edit Profile**, **Change Photo**) are removed from `ProfilePage.tsx`.
-     - Backend enforcement in `AuthContext.tsx` and `firestore.rules` blocks direct edits to verified profile fields.
-     - Verified users can submit a **Request Correction** to an Admin or use **Delete Account** (with re-authentication, personal data anonymization, and tournament history retention).
-   - Anyone can search players on `/players` (**Search Players**) by Name, Username, Player ID, or Game ID and filter by **Game**, **Team**, and **Verified Status**.
-   - Clicking **View Profile** opens the view-only **Public Player Profile** (`/player/:playerId`) displaying public match stats, approved tournament participation, QR Player Identity Card, and computed **Age** (never exposing DOB, email, phone, or Aadhaar).
+     - All edit/photo upload controls are hidden on `ProfilePage` and blocked in `AuthContext` + `firestore.rules`.
+     - Players see one compact lock notice and can submit `profileCorrectionRequests` or trigger **Delete Account** (re-authentication + anonymization while preserving historical tournament records).
+   - `AdminDashboardPage` and `ProAdminDashboardPage` share `PlayerActionButtons` so available actions (`Verify`, `Reject`, `Resubmit`, `Edit`, `Deactivate/Reactivate`, `View Details`) match the player's exact status.
 
-5. **Team Leader Approval & Team Management (`/teams`)**
-   - Verified players submit a **Become a Team Leader** request (`TeamLeaderRequestCard.tsx`).
-   - After Admin approval, the Team Leader creates a team on `/teams`, uploads a logo, and searches players to add.
-   - Unverified players have their **Add** button disabled with `"Player verification is required before joining a team."`.
+2. **Manual UPI QR Payment System (Zero Third-Party Gateways)**
+   - **Team Creation Fee (Global Admin QR):** Configured in `AdminDashboardPage` (`Settings / Content` tab -> `siteConfig/public`). Team Leaders scan the Admin QR on `/teams`, upload a private screenshot (`privatePayments/teams/{uid}/...`), enter UTR/Transaction ID, and submit (`teamPayments` status `submitted`). Admin verifies the screenshot in `Team Payments` before activating the team (`teamStatus: 'Active'`, `paymentStatus: 'approved'`).
+   - **Tournament Registration Fee (Per-Tournament QR):** Configured per tournament in `ProAdminDashboardPage` (`Tournament Payment Details`). If a paid tournament has no `paymentQrUrl`, payment submission is blocked with a clear notice. Team Leaders scan that tournament's QR on `/tournaments/:tournamentId`, upload a private screenshot (`privatePayments/tournaments/{uid}/...`), and submit (`tournamentPayments`). Pro Admins review and approve/reject/request resubmission in `Tournament Payment Verification` before tournament roster confirmation.
+   - **Duplicate UTR Protection:** Both Cloud Functions and client transactions atomically reserve `usedTransactionIds/{normalizedUtr}` so the same UTR / Transaction ID cannot be reused across payments.
+   - **Payment Statuses:** `not_paid | submitted | under_review | approved | rejected | resubmission_required`.
 
-6. **Pro Admin Tournament Management (`/pro-admin`, `/tournaments`)**
-   - Pro Admins create/edit/publish/lock tournaments (with Asia/Kolkata IST deadlines), inspect applying team rosters including full player & verified Aadhaar records, approve/reject/disqualify applications, and assign user roles with one click.
+---
+
+## Firestore Collections, Storage & Security Rules
+
+### Firestore Collections (`firestore.rules`)
+- `siteConfig/{docId}` — Public site text (`websiteName`, `welcomeMessage`, `aboutText`, `termsText`) and global team creation fee/QR settings (`teamCreationFeeInr`, `teamCreationQrUrl`, `teamCreationPaymentInstructions`).
+- `users/{userId}` — Private user profile, role flags (`role`, `canVerifyAadhaar`), verification status, and statistics (readable only by owner, Admin, or Pro Admin).
+- `publicPlayers/{playerId}` — Public sanitized player fields + computed `age` (never exposes email, phone, DOB, or Aadhaar).
+- `profileCorrectionRequests/{requestId}` — Correction requests from verified players to Admin.
+- `teams/{teamId}` — Team metadata, roster array (`rosterUids`), lifecycle status (`teamStatus`), `paymentStatus`, and `verificationStatus`.
+- `teamPayments/{paymentId}` — Team Creation Fee manual UPI submissions and review metadata.
+- `tournamentPayments/{paymentId}` — Per-tournament registration manual UPI submissions and review metadata.
+- `usedTransactionIds/{txKey}` — Normalized UTR registry preventing duplicate Transaction IDs.
+- `teamInvitations/{invitationId}` — Squad invitations from Team Leaders to Verified players.
+- `teamMembershipRequests/{requestId}` — Player removal and one-active-team transfer requests for Admin review.
+- `teamLeaderRequests/{requestId}` — Verified player requests to become Team Leaders.
+- `tournaments/{tournamentId}` — Tournament metadata, IST deadlines, fee, QR URL, instructions, and state flags.
+- `tournamentApplications/{applicationId}` — Team roster applications, `paymentStatus`, and review decisions.
+- `notifications/{notificationId}` — User notifications consumed by `NotificationBell`.
+- `auditLogs/{logId}` — Immutable admin/verifier action audit trail (including private Aadhaar view logging).
+- `privateAadhaarVerifications/{userId}` — Strictly restricted Aadhaar records (owner create/read while not verified; authorized Verification Admin / Pro Admin review).
+
+### Firebase Storage (`storage.rules`)
+- `privateAadhaar/{userId}/{fileName}` — Readable by owner or authorized Verifier/Pro Admin (`image/*`, `<= 5 MB`).
+- `privatePayments/{scope}/{ownerUid}/{fileName}` — Restricted payment screenshots readable by `ownerUid`, `admin`, `pro_admin`, or `tournament_admin` (`image/*`, `<= 5 MB`).
+
+---
+
+## Cloud Functions v2 Reference (`functions/src/index.ts`)
+
+| Category | Exported Functions |
+| :--- | :--- |
+| **Players & Verification** | `submitPlayerVerification`, `adminCreatePlayerProfile`, `adminUpdatePlayerProfile`, `adminVerifyPlayer` |
+| **Teams & Membership** | `adminManageTeam`, `adminVerifyTeam`, `leaderUpdateTeam`, `manageTeamRoster`, `reviewTeamLeaderRequest`, `sendTeamInvitation`, `cancelTeamInvitation`, `respondTeamInvitation`, `submitTeamMembershipChangeRequest`, `adminReviewMembershipRequest` |
+| **Manual UPI QR Payments** | `submitTeamCreationPayment`, `adminReviewTeamPayment`, `submitTournamentPayment`, `proAdminReviewTournamentPayment` |
+| **Tournaments & Applications** | `proAdminUpsertTournament`, `proAdminSetTournamentState`, `applyTeamToTournament`, `withdrawTournamentApplication`, `proAdminReviewApplication` |
+| **Private Aadhaar & Retention** | `submitAadhaarVerification`, `listAadhaarVerifications`, `getAadhaarVerificationDetail`, `reviewAadhaarVerification`, `deleteMyAadhaarDocuments`, `purgeExpiredAadhaarDocuments` (`onSchedule('every 24 hours')`) |
+| **Role Management** | `proAdminSetUserRole` |
 
 ---
 
 ## Project Structure
 
 ```text
-├── firestore.rules                         # Security rules (verified lock, Aadhaar restriction, roles)
-├── firestore.indexes.json                  # Firestore composite indexes
-├── storage.rules                           # Private Aadhaar storage rules
-├── firebase.json                           # Firebase Hosting, Firestore, Storage, Functions config
+├── .env.example                            # Firebase & Cloudinary environment variable template
+├── firebase.json                           # Hosting, Firestore, Storage & Functions config
+├── firestore.rules                         # Security rules (verified lock, Aadhaar, payments, roles)
+├── firestore.indexes.json                  # Composite indexes
+├── storage.rules                           # Restricted Storage rules (privateAadhaar, privatePayments)
+├── public/images/
+│   ├── hero-cricket-1.jpg                  # Hero slide 1 (stadium + batsman)
+│   ├── hero-cricket-2.jpg                  # Hero slide 2 (floodlit bowler)
+│   └── hero-cricket-3.jpg                  # Hero slide 3 (stadium pitch + trophy)
 ├── functions/
-│   ├── src/index.ts                        # Cloud Functions v2 (Admin, Pro Admin, Aadhaar, Roles)
-│   └── scripts/set-user-role.mjs           # CLI bootstrap script for initial Pro Admin/Admin claims
+│   ├── package.json
+│   ├── scripts/set-user-role.mjs           # CLI bootstrap script for Pro Admin / Admin roles
+│   └── src/index.ts                        # Cloud Functions v2 backend
 └── src/
-    ├── App.tsx                             # Application routes & lazy-loaded pages
-    ├── types/index.ts                      # Shared TypeScript interfaces & status types
-    ├── context/AuthContext.tsx             # Auth state, live profile snapshot, lock & Delete Account
+    ├── App.tsx                             # Lazy-loaded routes & role route guards
+    ├── index.css                           # Tailwind v4 theme palette (#020B16 / #00E6A0) & utilities
+    ├── main.tsx
+    ├── config/
+    │   ├── firebase.ts                     # Firebase App, Auth, Firestore (long polling), Storage, Functions
+    │   └── cloudinary.ts                   # Unsigned image uploads (avatars, logos, banners, UPI QRs)
+    ├── context/
+    │   ├── AuthContext.tsx                 # Auth, profile snapshot, verified lock & Delete Account
+    │   └── ThemeContext.tsx                # Dark/Light mode provider
+    ├── hooks/
+    │   ├── useAuth.ts
+    │   └── useTheme.ts
+    ├── types/index.ts                      # Shared TypeScript interfaces & payment/verification statuses
+    ├── utils/
+    │   ├── payment.ts                      # UTR normalization, restricted screenshot upload/resolution, badges
+    │   └── player.ts                       # Age calculation & Asia/Kolkata IST date/time formatting
     ├── components/
+    │   ├── admin/                          # AadhaarReviewPanel, PlayerActionButtons, PrivateUserInspectorModal
     │   ├── auth/                           # ProtectedRoute, AdminRoute, ProAdminRoute
-    │   ├── layout/                         # Navbar, Sidebar, DashboardLayout, Footer
+    │   ├── home/                           # HeroCarousel
+    │   ├── layout/                         # DashboardLayout (Sidebar + Navbar + Mobile Bottom Nav), Footer
     │   ├── profile/                        # PlayerVerificationCard, AadhaarVerificationCard, TeamLeaderRequestCard, DigitalPlayerCard
-    │   ├── admin/                          # AadhaarReviewPanel, PrivateUserInspectorModal
-    │   └── ui/                             # GlassCard, PrimaryButton, VerificationStatusBadge, UserAvatar
+    │   ├── teams/                          # TeamInvitationsPanel
+    │   └── ui/                             # GlassCard, PrimaryButton, NotificationBell, ThemeToggle, UserAvatar, VerificationStatusBadge, LoadingSpinner
     └── pages/
-        ├── HomePage.tsx                    # Public landing page
-        ├── PlayersPage.tsx                 # Search Players & Player Identity Card grid
-        ├── PublicPlayerPage.tsx            # View-only Public Player Profile
-        ├── MobileProfileCardPage.tsx       # Standalone dark glassmorphism mobile card (/mobile-card)
-        ├── ProfilePage.tsx                 # User Profile, Verification, Lock & Delete Account (/profile)
-        ├── TeamManagementPage.tsx          # Community Teams & Team Leader Squad Builder (/teams)
-        ├── TournamentsPage.tsx             # Published Tournaments listing (/tournaments)
-        ├── TournamentDetailPage.tsx        # Tournament details & Team Leader application (/tournaments/:id)
-        ├── AdminDashboardPage.tsx          # Normal Admin Dashboard (/admin)
-        └── ProAdminDashboardPage.tsx       # Pro Admin Tournament & Role Switcher Panel (/pro-admin)
+        ├── HomePage.tsx
+        ├── LoginPage.tsx
+        ├── RegisterPage.tsx
+        ├── PlayersPage.tsx
+        ├── PublicPlayerPage.tsx
+        ├── ProfilePage.tsx
+        ├── MobileProfileCardPage.tsx
+        ├── TeamManagementPage.tsx
+        ├── PublicTeamPage.tsx
+        ├── TournamentsPage.tsx
+        ├── TournamentDetailPage.tsx
+        ├── AboutPage.tsx
+        ├── TermsPage.tsx
+        ├── AdminDashboardPage.tsx
+        └── ProAdminDashboardPage.tsx
 ```
 
 ---
 
-## Privacy & Security Rules
+## Setup, Build & Deployment
 
-- **Verified Profile Lock:** `firestore.rules` rejects updates to `users/{userId}` and `publicPlayers/{playerId}` once `verificationStatus == 'verified'` (except account deletion anonymization or `Optional Aadhaar` submission status).
-- **Restricted Full Details & Aadhaar:** `privateAadhaarVerifications/{userId}` and `users/{userId}` private fields (`email`, `phoneNumber`, `dateOfBirth`, `aadhaarNumber`) are readable **only** by the account owner, `Admin`, and `Pro Admin` (Tournament Organizer). Team Leaders and public users cannot read them.
-- **Public Profile Sanitization:** `publicPlayers/{playerId}` stores only public identity fields and computed `age` — never full DOB, email, phone, or Aadhaar data.
+### 1. Configure Environment Variables
+Copy `.env.example` to `.env` and fill in your Firebase web app config and optional Cloudinary unsigned preset:
+```powershell
+Copy-Item .env.example .env
+```
 
----
-
-## Setup & Deployment
-
-### 1. Install Dependencies
+### 2. Install Dependencies
 ```powershell
 npm install
 npm --prefix functions install
 ```
 
-### 2. Local Development & Production Build
+### 3. Local Development & Production Builds
 ```powershell
+# Start frontend dev server
 npm run dev
+
+# Build frontend (TypeScript + Vite)
 npm run build
+
+# Build Cloud Functions (TypeScript)
+npm --prefix functions run build
 ```
 
-### 3. Deploy Firebase Rules (Works on Free Spark & Blaze Plans)
+### 4. Deploy Security Rules & Indexes
 ```powershell
-firebase deploy --only firestore:rules
-firebase deploy --only storage
+firebase deploy --only firestore:rules,firestore:indexes,storage
 ```
 
-### 4. Bootstrap First Pro Admin
-Set `"role": "pro_admin"` in **Firestore Console → `users/{UID}`**, or use the Admin SDK script with a downloaded Firebase Service Account JSON:
+### 5. Bootstrap First Pro Admin
+Set `"role": "pro_admin"` in **Firestore Console → `users/{UID}`**, or run the Admin SDK script with a Firebase Service Account JSON:
 ```powershell
 $env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\serviceAccountKey.json"
 node functions/scripts/set-user-role.mjs <USER_UID> pro_admin
 ```
-Once signed in as Pro Admin, open `/pro-admin` to manage tournaments and switch any user's role with one click.
+Once signed in as Pro Admin, open `/pro-admin` to manage tournaments, review tournament payments, and switch user roles with one click.
 
-### 5. Deploy Hosting & Optional Cloud Functions
+### 6. Deploy Hosting & Cloud Functions
 ```powershell
 firebase deploy --only hosting
-# Optional (requires Firebase Blaze plan):
+# Optional (requires Firebase Blaze plan for Cloud Functions v2):
 firebase deploy --only functions
 ```

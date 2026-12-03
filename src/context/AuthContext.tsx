@@ -220,11 +220,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   useEffect(() => {
     if (!db || !user?.uid) return;
-    const unsubProfile = onSnapshot(doc(db, 'users', user.uid), (snap) => {
-      if (snap.exists()) {
-        setProfile(snap.data() as UserProfile);
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setProfile(snap.data() as UserProfile);
+        }
+      },
+      (err) => {
+        console.warn('[AuthContext] User profile listener error:', err);
       }
-    });
+    );
     return () => unsubProfile();
   }, [user?.uid]);
 
